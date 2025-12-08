@@ -1,0 +1,62 @@
+```mermaid
+flowchart LR
+  %% Scale notes: ~4B pages/mo (~1.6k pages/s avg, burst >10k/s), ~100B queries/mo (~38k qps avg, burst >150k qps)
+
+  subgraph Edge/CDN
+    CF[Cloudflare CDN/WAF\nrate-limit, bot filtering]
+    NX[Nginx/Ingress\nHTTP2/gRPC, authn/z, coalescing]
+  end
+
+  subgraph QueryPath[Query Path]
+    API[Search API Service\nstateless, autoscale]
+    QPlan[Query Planner/Router\nranking, A/B, recall blend]
+    ES[Elasticsearch Cluster\nhot/warm, read replicas]
+    PG[Postgres\nuser/meta, crawl frontier]
+    Cache[Redis/Memory Cache\nresults/snippets]
+  end
+
+  subgraph Ingest[Ingestion Pipeline]
+    Crawler[Crawler + Page Discovery\nfrontier, politeness, dedupe]
+    Fetcher[Fetcher Pool\nautoscale, HTTP]
+    Extract[Text Extraction\nboilerplate removal, MIME/charset]
+    Token[Tokenization/Norm\nlang detect, stemming]
+    RevIdx[Reverse Index Builder\nbulk ops]
+    Celery[Celery Worker Pools\nautoscale per queue]
+    IngestCons[Ingestion Consumer\nbulk to ES, backpressure]
+  end
+
+  subgraph DataBus[Streaming Backbone]
+    KF[Kafka Topics\nraw_html, parsed_doc, tokens, index_ops]
+  end
+
+  CF --> NX --> API --> QPlan --> ES
+  QPlan --> Cache
+  API --> PG
+
+  Crawler -->|URLs| Fetcher
+  Fetcher -->|raw_html| KF
+  KF -->|raw_html| Extract
+  Extract -->|clean_text| Token
+  Token -->|tokens| KF
+  KF -->|tokens| RevIdx
+  RevIdx -->|index_ops| KF
+  KF -->|index_ops| ES
+
+  Extract -.parse queue.-> Celery
+  Token -.token queue.-> Celery
+  RevIdx -.index queue.-> Celery
+
+  KF --> IngestCons --> ES
+  Crawler --> PG
+  API -->|logs/metrics| KF
+
+  classDef edge fill:#e8f4ff,stroke:#4a90e2,stroke-width:1px;
+  classDef query fill:#f2fff0,stroke:#5ab55a,stroke-width:1px;
+  classDef ingest fill:#fff6e6,stroke:#f5a623,stroke-width:1px;
+  classDef bus fill:#f0ecff,stroke:#8a4af3,stroke-width:1px;
+
+  class CF,NX edge
+  class API,QPlan,ES,PG,Cache query
+  class Crawler,Fetcher,Extract,Token,RevIdx,Celery,IngestCons ingest
+  class KF bus
+```

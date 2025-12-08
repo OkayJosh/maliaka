@@ -1,0 +1,31 @@
+```mermaid
+flowchart LR
+  %% Core-only view for high-scale search: ingest ~4B pages/mo; queries ~100B/mo
+
+  CF["Cloudflare/WAF"]
+  NX["Nginx/Ingress"]
+  API["Search API (stateless)"]
+  QP["Query Planner/Router"]
+  ES["Elasticsearch Cluster"]
+  PG["Postgres (meta/frontier)"]
+  Cache["Redis Cache"]
+
+  Crawl["Crawler + Fetcher"]
+  Extract["Extract + Tokenize"]
+  RevIdx["Index Builder"]
+  KF["Kafka (raw_html, tokens, index_ops)"]
+  Celery["Celery Workers"]
+  Cons["Ingestion Consumer"]
+
+
+  CF --> NX --> API --> QP --> ES
+  QP --> Cache
+  API --> PG
+
+  Crawl -->|raw html| KF --> Extract -->|tokens| KF --> RevIdx -->|index ops| KF --> ES
+  Extract -.parse tasks.-> Celery
+  RevIdx -.index tasks.-> Celery
+  KF --> Cons --> ES
+
+  Crawl --> PG
+```

@@ -1,0 +1,70 @@
+flowchart LR
+  %% Scale: search ~100B RPM (~1.7M rps peak), injection ~40B pages/month (~15k pps burst)
+
+  subgraph Edge["Edge & Delivery"]
+    CF["Cloudflare Tunnel/WAF<br/>cloudflared + nginx.conf"]
+    NG["Nginx ingress/proxy<br/>nginx/nginx.conf"]
+  end
+
+  subgraph Query["Search API path"]
+    FE["Frontend (Vite)<br/>frontend/"]
+    API["Backend Django REST<br/>interfaces/api/SearchView"]
+    ES["(Elasticsearch cluster<br/>infrastructure.search_client)"]
+  end
+
+  subgraph Control["State & Job Control"]
+    PG["(Postgres<br/>CrawlUrlModel, RecrawlJobModel)"]
+    Redis["(Redis broker/result<br/>Celery)"]
+  end
+
+  subgraph Stream["Kafka topics (64 partitions target)"]
+    RAWF[raw_fetch]
+    RAWFP[raw_fetched_pages]
+    PARSED[parsed_pages]
+    ENRICH[enriched_documents]
+    RECRAWL[recrawl_requests]
+    DLQ["DLQs<br/>raw_fetch_dlq<br/>raw_fetched_pages_dlq<br/>parsed_pages_dlq<br/>enriched_documents_dlq<br/>recrawl_requests_dlq"]
+  end
+
+  subgraph Ingest["Injection engine"]
+    Frontier["DjangoCrawlFrontier<br/>frontier.py"]
+    RecrawlSch["enqueue_due_recrawls<br/>management command"]
+    RecrawlW["run_recrawl_worker<br/>→ RAW_FETCH_TOPIC"]
+    FetchW["run_fetch_worker<br/>RawFetchWorker → httpx + FileSystemBlobStore"]
+    ParseW["run_parse_worker<br/>BeautifulSoup link extract"]
+    EnrichW["run_enrich_worker<br/>dedupe_key + normalize"]
+    IndexW["run_index_worker<br/>BulkIndexWorker → ES bulk"]
+  end
+
+  %% Connections
+  CF --> NG --> FE --> API --> ES
+  API --> PG
+  API -->|RecrawlService.recrawl_task| Redis
+
+  RecrawlSch --> RECRAWL --> RecrawlW --> RAWF
+  RAWF --> FetchW --> RAWFP --> ParseW --> PARSED --> EnrichW --> ENRICH --> IndexW --> ES
+  FetchW --> Frontier
+  ParseW --> Frontier
+
+  Frontier -.persist.-> PG
+  RecrawlW --> PG
+  RecrawlSch --> PG
+
+  RAWF -.errors.-> DLQ
+  RAWFP -.errors.-> DLQ
+  PARSED -.errors.-> DLQ
+  ENRICH -.errors.-> DLQ
+  RECRAWL -.errors.-> DLQ
+
+  %% Styling (must be last)
+  classDef edge    fill:#e5f2ff,stroke:#4a90e2;
+  classDef query   fill:#eefaf0,stroke:#4f9d4f;
+  classDef control fill:#f5f5f5,stroke:#666;
+  classDef ingest  fill:#fff6e6,stroke:#f5a623;
+  classDef stream  fill:#f0ecff,stroke:#8a4af3;
+
+  class CF,NG edge
+  class FE,API,ES query
+  class PG,Redis control
+  class Frontier,RecrawlSch,RecrawlW,FetchW,ParseW,EnrichW,IndexW ingest
+  class RAWF,RAWFP,PARSED,ENRICH,RECRAWL,DLQ stream
