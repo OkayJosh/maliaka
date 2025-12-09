@@ -1,0 +1,134 @@
+global:
+  imagePullPolicy: IfNotPresent
+  rawBlobVolume:
+    enabled: true
+
+config:
+  env:
+    POSTGRES_DB: search_db
+    POSTGRES_USER: search_user
+    POSTGRES_PASSWORD: search_password
+    POSTGRES_HOST: pg-postgresql
+    POSTGRES_PORT: "5432"
+    CELERY_BROKER_URL: redis://redis-master:6379/0
+    CELERY_RESULT_BACKEND: redis://redis-master:6379/1
+    ES_HOST: http://es-master:9200
+    ES_INDEX: search_documents
+    DJANGO_SECRET_KEY: dev-secret-key
+    DJANGO_DEBUG: "1"
+    CRAWLER_SAME_DOMAIN_ONLY: "0"
+    CRAWLER_MAX_DEPTH: "10"
+    CRAWLER_MAX_PAGES: "100"
+    CRAWLER_MAX_PAGES_PER_DOMAIN: "25"
+    CRAWLER_IGNORE_ROBOTS: "1"
+    CRAWLER_USER_AGENT: web-search-mvp-crawler/1.0
+    KAFKA_BOOTSTRAP_SERVERS: kafka.default.svc.cluster.local:9092
+    RAW_FETCH_TOPIC: raw_fetch
+    RAW_FETCHED_TOPIC: raw_fetched_pages
+    PARSED_PAGE_TOPIC: parsed_pages
+    ENRICHED_DOC_TOPIC: enriched_documents
+    INDEX_REQUEST_TOPIC: index_requests
+    RECRAWL_REQUEST_TOPIC: recrawl_requests
+    RECRAWL_REQUEST_DLQ_TOPIC: recrawl_requests-dlq
+    RAW_BLOB_STORE_PATH: /app/backend/data/raw_blobs
+    KAFKA_TARGET_PARTITIONS: "64"
+    KAFKA_CONSUMER_GROUP: web-search-consumer
+    KAFKA_CLIENT_ID: web-search-ingestion
+  secrets:
+    API_AUTH_TOKEN: dev-api-token
+    VITE_API_TOKEN: dev-api-token
+
+components:
+  backend:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["gunicorn", "backend_project.wsgi:application", "--bind", "0.0.0.0:8000"]
+    ports:
+      - name: http
+        containerPort: 8000
+    service:
+      enabled: true
+      port: 8000
+      type: ClusterIP
+
+  scheduler:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["celery", "-A", "backend_project", "beat", "-l", "info"]
+    service:
+      enabled: false
+
+  worker:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["celery", "-A", "backend_project", "worker", "-l", "info"]
+    service:
+      enabled: false
+
+  recrawlScheduler:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["python", "manage.py", "enqueue_due_recrawls", "--limit", "500"]
+    service:
+      enabled: false
+
+  recrawl:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["python", "manage.py", "run_recrawl_worker", "--batch-size", "200"]
+    service:
+      enabled: false
+
+  fetch:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["python", "manage.py", "run_fetch_worker", "--batch-size", "200", "--concurrency", "50"]
+    useRawBlobVolume: true
+    service:
+      enabled: false
+
+  parse:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["python", "manage.py", "run_parse_worker", "--batch-size", "200"]
+    useRawBlobVolume: true
+    service:
+      enabled: false
+
+  enrich:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["python", "manage.py", "run_enrich_worker", "--batch-size", "200"]
+    service:
+      enabled: false
+
+  index:
+    enabled: true
+    replicas: 1
+    image: web-search-backend:dev
+    command: ["python", "manage.py", "run_index_worker", "--batch-size", "500", "--batch-bytes", "5000000"]
+    service:
+      enabled: false
+
+  frontend:
+    enabled: true
+    replicas: 1
+    image: web-search-frontend:dev
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
+    ports:
+      - name: http
+        containerPort: 5173
+    service:
+      enabled: true
+      port: 5173
+      type: ClusterIP
+
+resources: {}

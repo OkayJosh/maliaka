@@ -1,0 +1,74 @@
+{{- $fullname := include "web-search.fullname" . -}}
+{{- $labels := include "web-search.labels" . -}}
+{{- $selector := include "web-search.selectorLabels" . -}}
+{{- range $name, $comp := .Values.components }}
+{{- if $comp.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-{{ $name | lower }}
+  labels:
+{{ $labels | nindent 4 }}
+    app.kubernetes.io/component: {{ $name | lower }}
+spec:
+  replicas: {{ default 1 $comp.replicas }}
+  selector:
+    matchLabels:
+{{ $selector | nindent 6 }}
+      app.kubernetes.io/component: {{ $name | lower }}
+  template:
+    metadata:
+      labels:
+{{ $selector | nindent 8 }}
+        app.kubernetes.io/component: {{ $name | lower }}
+    spec:
+      containers:
+        - name: {{ $name | lower }}
+          image: {{ $comp.image | default "web-search-backend:dev" }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          {{- if $comp.command }}
+          command:
+{{ toYaml $comp.command | nindent 12 }}
+          {{- end }}
+          {{- if $comp.args }}
+          args:
+{{ toYaml $comp.args | nindent 12 }}
+          {{- end }}
+          {{- if $comp.ports }}
+          ports:
+{{ toYaml $comp.ports | nindent 12 }}
+          {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ $fullname }}-env
+            - secretRef:
+                name: {{ $fullname }}-secrets
+          {{- if $comp.extraEnv }}
+          env:
+{{ toYaml $comp.extraEnv | nindent 12 }}
+          {{- end }}
+          {{- if or (and $.Values.global.rawBlobVolume.enabled $comp.useRawBlobVolume) $comp.volumeMounts }}
+          volumeMounts:
+            {{- if and $.Values.global.rawBlobVolume.enabled $comp.useRawBlobVolume }}
+            - name: raw-blobs
+              mountPath: {{ $.Values.config.env.RAW_BLOB_STORE_PATH | default "/app/backend/data/raw_blobs" }}
+            {{- end }}
+            {{- if $comp.volumeMounts }}
+{{ toYaml $comp.volumeMounts | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          resources:
+{{ toYaml ($comp.resources | default $.Values.resources) | nindent 12 }}
+      {{- if or (and $.Values.global.rawBlobVolume.enabled $comp.useRawBlobVolume) $comp.volumes }}
+      volumes:
+        {{- if and $.Values.global.rawBlobVolume.enabled $comp.useRawBlobVolume }}
+        - name: raw-blobs
+          emptyDir: {}
+        {{- end }}
+        {{- if $comp.volumes }}
+{{ toYaml $comp.volumes | nindent 8 }}
+        {{- end }}
+      {{- end }}
+{{- end }}
+{{- end }}

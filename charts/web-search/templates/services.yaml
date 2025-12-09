@@ -1,0 +1,24 @@
+{{- $fullname := include "web-search.fullname" . -}}
+{{- $labels := include "web-search.labels" . -}}
+{{- $selector := include "web-search.selectorLabels" . -}}
+{{- range $name, $comp := .Values.components }}
+{{- if and $comp.enabled $comp.service.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $name | lower }}
+  labels:
+{{ $labels | nindent 4 }}
+    app.kubernetes.io/component: {{ $name | lower }}
+spec:
+  type: {{ default "ClusterIP" $comp.service.type }}
+  selector:
+{{ $selector | nindent 4 }}
+    app.kubernetes.io/component: {{ $name | lower }}
+  ports:
+    - name: {{ default "http" (index $comp.service "name") | default (printf "%s" (default "http" (index $comp.ports 0).name)) }}
+      port: {{ $comp.service.port }}
+      targetPort: {{ default $comp.service.port (index $comp.ports 0).containerPort }}
+{{- end }}
+{{- end }}

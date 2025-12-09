@@ -1,0 +1,6 @@
+apiVersion: v2
+name: web-search
+description: Helm chart for Web Search MVP (Django + Kafka ingestion + ES + React UI)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

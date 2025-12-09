@@ -1,0 +1,30 @@
+# Overrides for Minikube with Bitnami dependency charts installed per .AGENTS.md
+config:
+  env:
+    POSTGRES_HOST: pg-postgresql
+    CELERY_BROKER_URL: redis://redis-master:6379/0
+    CELERY_RESULT_BACKEND: redis://redis-master:6379/1
+    ES_HOST: http://es-master:9200
+    KAFKA_BOOTSTRAP_SERVERS: kafka.default.svc.cluster.local:9092
+
+components:
+  backend:
+    image: web-search-backend:dev
+  scheduler:
+    image: web-search-backend:dev
+  worker:
+    image: web-search-backend:dev
+  recrawlScheduler:
+    image: web-search-backend:dev
+  recrawl:
+    image: web-search-backend:dev
+  fetch:
+    image: web-search-backend:dev
+  parse:
+    image: web-search-backend:dev
+  enrich:
+    image: web-search-backend:dev
+  index:
+    image: web-search-backend:dev
+  frontend:
+    image: web-search-frontend:dev
