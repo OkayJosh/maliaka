@@ -392,63 +392,6 @@ export const SearchPage: React.FC = () => {
           hasActiveResultsView ? "search-stage--compact" : ""
         }`}
       >
-        <div className="playground-controls" role="region" aria-label="Retrieval mode controls">
-          <div className="view-toggle" role="group" aria-label="Retrieval mode">
-            {(["bm25", "hybrid", "vector"] as SearchMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`view-toggle__btn ${searchMode === mode ? "active" : ""}`}
-                onClick={() => {
-                  setSearchMode(mode);
-                  if (lastQuery) {
-                    performSearch(undefined, lastQuery, { mode });
-                  }
-                }}
-              >
-                {mode === "bm25" ? "BM25" : mode === "hybrid" ? "Hybrid RRF" : "Vector"}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            className={`filter-chip ${rerank ? "active" : ""}`}
-            aria-pressed={rerank}
-            onClick={() => {
-              const next = !rerank;
-              setRerank(next);
-              if (lastQuery) {
-                performSearch(undefined, lastQuery, { rerank: next });
-              }
-            }}
-          >
-            rerank: {rerank ? "on" : "off"}
-          </button>
-
-          {collections.length > 0 && (
-            <select
-              className="filter-select"
-              value={selectedCollection}
-              aria-label="Collection scope"
-              onChange={(e) => {
-                const next = e.target.value;
-                setSelectedCollection(next);
-                if (lastQuery) {
-                  performSearch(undefined, lastQuery, { collection: next });
-                }
-              }}
-            >
-              <option value="">all collections</option>
-              {collections.map((c) => (
-                <option key={c.slug} value={c.slug}>
-                  {c.slug}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
         {!hasActiveResultsView && (
           <div className="search-hero-copy">
             <h1 className="search-hero-title">Search the index you own.</h1>
