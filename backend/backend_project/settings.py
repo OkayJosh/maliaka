@@ -169,6 +169,9 @@ CRAWLER_MAX_PAGES = int(os.environ.get("CRAWLER_MAX_PAGES", "25"))
 # Default to cross-domain crawling unless explicitly set to "1".
 CRAWLER_SAME_DOMAIN_ONLY = os.environ.get("CRAWLER_SAME_DOMAIN_ONLY", "0") == "1"
 CRAWLER_IGNORE_ROBOTS = os.environ.get("CRAWLER_IGNORE_ROBOTS", "0") == "1"
+CRAWLER_PER_DOMAIN_DELAY_SECONDS = float(
+    os.environ.get("CRAWLER_PER_DOMAIN_DELAY_SECONDS", "0.5")
+)
 _crawler_allowed = _split_env_list(
     os.environ.get("CRAWLER_ALLOWED_SCHEMES", "http,https")
 ) or ["http", "https"]
@@ -218,10 +221,17 @@ RECRAWL_REQUEST_TOPIC = os.environ.get("RECRAWL_REQUEST_TOPIC", "recrawl_request
 RECRAWL_REQUEST_DLQ_TOPIC = RECRAWL_REQUEST_TOPIC + KAFKA_DLQ_SUFFIX
 RECRAWL_SLA_SECONDS = int(os.environ.get("RECRAWL_SLA_SECONDS", "3600"))
 
-# Raw blob storage for content-addressable HTML
+# Raw blob storage for content-addressable HTML (filesystem or S3/MinIO)
+RAW_BLOB_STORE_BACKEND = os.environ.get("RAW_BLOB_STORE_BACKEND", "filesystem")
 RAW_BLOB_STORE_PATH = os.environ.get(
     "RAW_BLOB_STORE_PATH", str(BASE_DIR / "data" / "raw_blobs")
 )
+RAW_BLOB_STORE_S3_BUCKET = os.environ.get("RAW_BLOB_STORE_S3_BUCKET", "")
+RAW_BLOB_STORE_S3_PREFIX = os.environ.get("RAW_BLOB_STORE_S3_PREFIX", "raw-html")
+RAW_BLOB_STORE_S3_ENDPOINT_URL = os.environ.get("RAW_BLOB_STORE_S3_ENDPOINT_URL", "")
+RAW_BLOB_STORE_S3_REGION = os.environ.get("RAW_BLOB_STORE_S3_REGION", "")
+RAW_BLOB_STORE_S3_ACCESS_KEY = os.environ.get("RAW_BLOB_STORE_S3_ACCESS_KEY", "")
+RAW_BLOB_STORE_S3_SECRET_KEY = os.environ.get("RAW_BLOB_STORE_S3_SECRET_KEY", "")
 
 CELERY_BEAT_SCHEDULE = {
     "discover-and-publish-documents": {

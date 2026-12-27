@@ -14,15 +14,21 @@ class RawFetchRequest:
 
 @dataclass(frozen=True)
 class RawFetchedPage:
-    """Raw HTML payload produced by fetchers."""
+    """
+    Lightweight reference to a fetched HTML page stored in the blob store.
+
+    `blob_key` is the canonical storage pointer passed over Kafka; `html` is
+    optional and only populated for legacy/in-memory callers.
+    """
 
     url: str
-    html: str
-    headers: Dict[str, str]
-    content_type: str
-    fetched_at: datetime
-    content_hash: str
+    headers: Dict[str, str] = field(default_factory=dict)
+    content_type: str = ""
+    fetched_at: datetime = field(default_factory=datetime.utcnow)
+    content_hash: str = ""
     depth: int = 0
+    blob_key: Optional[str] = None
+    html: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -74,4 +74,5 @@ class Command(BaseCommand):
         finally:
             if batch:
                 worker.run(batch)
+            worker.close()
             consumer.close()

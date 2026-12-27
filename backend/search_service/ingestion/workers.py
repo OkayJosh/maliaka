@@ -1,18 +1,17 @@
 import asyncio
+import hashlib
 import json
 import logging
 import time
-import hashlib
-import httpx
-
 from datetime import datetime
-from typing import Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+import httpx
 from bs4 import BeautifulSoup
 from django.conf import settings
 
-from search_service.ingestion.blob_store import FileSystemBlobStore
+from search_service.ingestion.blob_store import BlobStore, build_blob_store
 from search_service.ingestion.entities import CrawlProcessedUrl, DiscoveredLink
 from search_service.ingestion.events import (
     EnrichedDocument,
@@ -22,8 +21,27 @@ from search_service.ingestion.events import (
 )
 from search_service.ingestion.frontier import DjangoCrawlFrontier, FrontierConfig
 from search_service.ingestion.publishers import KafkaJSONPublisher
+from search_service.ingestion.robots import RobotsCache
 
 LOG = logging.getLogger(__name__)
+
+
+def canonicalize_url(url: str) -> str:
+    """Normalize a URL into a stable canonical form for deduplication and upserts."""
+    cleaned = url.strip()
+    parsed = urlsplit(cleaned)
+    if not parsed.scheme or not parsed.netloc:
+        return cleaned
+    path = parsed.path or "/"
+    return urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            path,
+            parsed.query,
+            "",
+        )
+    )
 
 
 def _build_frontier() -> DjangoCrawlFrontier:
@@ -38,61 +56,186 @@ def _build_frontier() -> DjangoCrawlFrontier:
 
 
 class RawFetchWorker:
-    """Consumes RawFetchRequest messages, fetches pages, and emits RawFetchedPage."""
+    """
+    Consumes RawFetchRequest messages, enforces robots.txt + per-domain politeness,
+    uses conditional GETs, persists raw HTML in the blob store, and emits lightweight
+    blob-keyed RawFetchedPage messages.
+    """
 
-    def __init__(self, concurrency: int = 20, timeout: float = 10.0):
+    def __init__(
+        self,
+        concurrency: int = 20,
+        timeout: float = 10.0,
+        per_domain_delay: Optional[float] = None,
+        robots: Optional[RobotsCache] = None,
+        blob_store: Optional[BlobStore] = None,
+    ):
         self.concurrency = concurrency
         self.timeout = timeout
+        self.per_domain_delay = (
+            float(per_domain_delay)
+            if per_domain_delay is not None
+            else float(getattr(settings, "CRAWLER_PER_DOMAIN_DELAY_SECONDS", 0.5))
+        )
         self.frontier = _build_frontier()
-        self.blob_store = FileSystemBlobStore(settings.RAW_BLOB_STORE_PATH)
+        self.blob_store: BlobStore = blob_store or build_blob_store()
+        self.robots = robots or RobotsCache(user_agent=settings.CRAWLER_USER_AGENT)
         self.producer = KafkaJSONPublisher(
             bootstrap_servers=settings.KAFKA_BOOTSTRAP_SERVERS,
             topic=settings.RAW_FETCHED_TOPIC,
             dlq_topic=settings.RAW_FETCHED_DLQ_TOPIC,
             client_id=settings.KAFKA_CLIENT_ID,
         )
+        self._domain_last_fetch: Dict[str, float] = {}
 
-    async def _fetch(self, client: httpx.AsyncClient, req: RawFetchRequest) -> None:
+    @staticmethod
+    def _domain_for(url: str) -> str:
+        return urlsplit(url).netloc.lower()
+
+    async def _respect_politeness(
+        self,
+        domain: str,
+        delay_seconds: float,
+        domain_locks: Dict[str, asyncio.Lock],
+    ) -> None:
+        if delay_seconds <= 0 or not domain:
+            return
+        lock = domain_locks.setdefault(domain, asyncio.Lock())
+        async with lock:
+            last_ts = self._domain_last_fetch.get(domain)
+            now = time.monotonic()
+            if last_ts is not None:
+                wait_for = delay_seconds - (now - last_ts)
+                if wait_for > 0:
+                    await asyncio.sleep(wait_for)
+            self._domain_last_fetch[domain] = time.monotonic()
+
+    async def _fetch(
+        self,
+        client: httpx.AsyncClient,
+        req: RawFetchRequest,
+        cache_meta: Dict[str, str],
+        domain_locks: Dict[str, asyncio.Lock],
+    ) -> CrawlProcessedUrl:
         start = time.time()
         try:
+            ignore_robots = getattr(settings, "CRAWLER_IGNORE_ROBOTS", False)
+            robots_delay: Optional[float] = None
+            if not ignore_robots:
+                allowed = await asyncio.to_thread(self.robots.is_allowed, req.url)
+                if not allowed:
+                    LOG.info("Skipping url=%s disallowed by robots.txt", req.url)
+                    return CrawlProcessedUrl(
+                        url=req.url,
+                        depth=req.depth,
+                        status="skipped",
+                        error_message="Disallowed by robots.txt",
+                    )
+                robots_delay = await asyncio.to_thread(self.robots.crawl_delay, req.url)
+
+            effective_delay = max(self.per_domain_delay, robots_delay or 0.0)
+            await self._respect_politeness(
+                self._domain_for(req.url), effective_delay, domain_locks
+            )
+
+            request_headers: Dict[str, str] = {
+                "User-Agent": settings.CRAWLER_USER_AGENT
+            }
+            if cache_meta.get("etag"):
+                request_headers["If-None-Match"] = cache_meta["etag"]
+            if cache_meta.get("last_modified"):
+                request_headers["If-Modified-Since"] = cache_meta["last_modified"]
+
             resp = await client.get(
                 req.url,
-                headers={"User-Agent": settings.CRAWLER_USER_AGENT},
+                headers=request_headers,
                 timeout=self.timeout,
             )
+
+            status_code = getattr(resp, "status_code", 200)
+            if status_code == 304:
+                LOG.info(
+                    "Not modified (304) url=%s in %sms",
+                    req.url,
+                    int((time.time() - start) * 1000),
+                )
+                return CrawlProcessedUrl(
+                    url=req.url,
+                    depth=req.depth,
+                    status="completed",
+                    etag=resp.headers.get("ETag") or cache_meta.get("etag") or None,
+                    last_modified=resp.headers.get("Last-Modified")
+                    or cache_meta.get("last_modified")
+                    or None,
+                    content_hash=cache_meta.get("content_hash") or None,
+                )
+
             resp.raise_for_status()
             html = resp.text
             content_type = (
                 resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
             )
-            content_hash, _ = self.blob_store.save_html(html)
+            etag = resp.headers.get("ETag") or ""
+            last_modified = resp.headers.get("Last-Modified") or ""
+            content_hash, blob_key = self.blob_store.save_html(html)
+
+            previous_hash = cache_meta.get("content_hash") or ""
+            if previous_hash and previous_hash == content_hash:
+                LOG.info(
+                    "Unchanged content skipped url=%s hash=%s in %sms",
+                    req.url,
+                    content_hash[:8],
+                    int((time.time() - start) * 1000),
+                )
+                return CrawlProcessedUrl(
+                    url=req.url,
+                    depth=req.depth,
+                    status="completed",
+                    etag=etag or None,
+                    last_modified=last_modified or None,
+                    content_hash=content_hash,
+                )
+
             fetched_at = datetime.utcnow()
             fetched = RawFetchedPage(
                 url=req.url,
-                html=html,
                 headers=dict(resp.headers),
                 content_type=content_type,
                 fetched_at=fetched_at,
                 content_hash=content_hash,
                 depth=req.depth,
+                blob_key=blob_key,
             )
             self._publish_fetched(fetched)
-            await self._mark_frontier_async(req.url, req.depth, "completed", None)
             LOG.info(
-                "Fetched url=%s hash=%s in %sms",
+                "Fetched url=%s hash=%s blob_key=%s in %sms",
                 req.url,
                 content_hash[:8],
+                blob_key,
                 int((time.time() - start) * 1000),
+            )
+            return CrawlProcessedUrl(
+                url=req.url,
+                depth=req.depth,
+                status="completed",
+                etag=etag or None,
+                last_modified=last_modified or None,
+                content_hash=content_hash,
             )
         except Exception as exc:
             LOG.exception("Fetch failure url=%s", req.url)
-            await self._mark_frontier_async(req.url, req.depth, "failed", str(exc))
             self._publish_dlq(req, exc)
+            return CrawlProcessedUrl(
+                url=req.url,
+                depth=req.depth,
+                status="failed",
+                error_message=str(exc),
+            )
 
     def _publish_fetched(self, page: RawFetchedPage) -> None:
         payload = {
             "url": page.url,
-            "html": page.html,
+            "blob_key": page.blob_key,
             "headers": page.headers,
             "content_type": page.content_type,
             "fetched_at": page.fetched_at.isoformat(),
@@ -110,46 +253,33 @@ class RawFetchWorker:
         }
         self.producer.publish_dlq(payload)
 
-    async def _mark_frontier_async(
-        self, url: str, depth: int, status: str, error: Optional[str]
-    ) -> None:
-        await asyncio.to_thread(
-            self._mark_frontier_sync,
-            url,
-            depth,
-            status,
-            error,
-        )
-
-    def _mark_frontier_sync(
-        self, url: str, depth: int, status: str, error: Optional[str]
-    ) -> None:
-        self.frontier.mark_processed(
-            [
-                CrawlProcessedUrl(
-                    url=url,
-                    depth=depth,
-                    status=status,
-                    error_message=error,
-                )
-            ]
-        )
-
     def process_batch(self, messages: List[RawFetchRequest]) -> None:
         if not messages:
             return
 
-        async def _runner():
+        cache_by_url = self.frontier.get_cache_metadata([msg.url for msg in messages])
+
+        async def _runner() -> List[CrawlProcessedUrl]:
+            domain_locks: Dict[str, asyncio.Lock] = {}
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 sem = asyncio.Semaphore(self.concurrency)
 
-                async def _bounded_fetch(req: RawFetchRequest):
+                async def _bounded_fetch(req: RawFetchRequest) -> CrawlProcessedUrl:
                     async with sem:
-                        await self._fetch(client, req)
+                        return await self._fetch(
+                            client,
+                            req,
+                            cache_by_url.get(req.url, {}),
+                            domain_locks,
+                        )
 
-                await asyncio.gather(*[_bounded_fetch(msg) for msg in messages])
+                return list(
+                    await asyncio.gather(*[_bounded_fetch(msg) for msg in messages])
+                )
 
-        asyncio.run(_runner())
+        processed = asyncio.run(_runner())
+        if processed:
+            self.frontier.mark_processed(processed)
 
     def run(self, messages: Iterable[RawFetchRequest]) -> None:
         self.process_batch(list(messages))
@@ -160,10 +290,11 @@ class RawFetchWorker:
 
 
 class ParseWorker:
-    """Consumes RawFetchedPage messages and emits ParsedPage."""
+    """Consumes blob-keyed RawFetchedPage messages and emits ParsedPage."""
 
-    def __init__(self):
+    def __init__(self, blob_store: Optional[BlobStore] = None):
         self.frontier = _build_frontier()
+        self.blob_store: BlobStore = blob_store or build_blob_store()
         self.producer = KafkaJSONPublisher(
             bootstrap_servers=settings.KAFKA_BOOTSTRAP_SERVERS,
             topic=settings.PARSED_PAGE_TOPIC,
@@ -210,8 +341,20 @@ class ParseWorker:
             return lang.split("-")[0].lower()
         return "und"
 
+    def _resolve_html(self, page: RawFetchedPage) -> str:
+        if page.html is not None:
+            return page.html
+        lookup_key = page.blob_key or page.content_hash
+        html = self.blob_store.read_html(lookup_key) if lookup_key else None
+        if html is None:
+            raise FileNotFoundError(
+                f"Raw HTML blob not found for url={page.url} key={lookup_key}"
+            )
+        return html
+
     def _handle(self, page: RawFetchedPage) -> None:
-        soup = BeautifulSoup(page.html, "html.parser")
+        html = self._resolve_html(page)
+        soup = BeautifulSoup(html, "html.parser")
         title = (
             soup.title.string.strip() if soup.title and soup.title.string else page.url
         )[:500]
@@ -252,13 +395,14 @@ class ParseWorker:
         for message in messages:
             try:
                 self._handle(message)
-            except Exception:
+            except Exception as exc:
                 LOG.exception("Parse failure url=%s", message.url)
                 self.producer.publish_dlq(
                     {
                         "url": message.url,
+                        "blob_key": message.blob_key,
                         "content_hash": message.content_hash,
-                        "error": "parse_failure",
+                        "error": str(exc),
                     }
                 )
 
@@ -271,7 +415,7 @@ class ParseWorker:
 
 
 class EnrichmentWorker:
-    """Consumes ParsedPage and emits EnrichedDocument."""
+    """Consumes ParsedPage and emits EnrichedDocument with URL-based upsert keys."""
 
     def __init__(self):
         self.producer = KafkaJSONPublisher(
@@ -282,9 +426,9 @@ class EnrichmentWorker:
         )
 
     def _dedupe_key(self, page: ParsedPage) -> str:
-        return hashlib.sha256(
-            f"{page.url}-{page.content_hash}".encode("utf-8")
-        ).hexdigest()
+        """Key Elasticsearch _id on canonical URL hash so recrawls upsert in place."""
+        canonical = canonicalize_url(page.url)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def _handle(self, page: ParsedPage) -> None:
         doc = EnrichedDocument(
@@ -319,13 +463,13 @@ class EnrichmentWorker:
         for message in messages:
             try:
                 self._handle(message)
-            except Exception:
+            except Exception as exc:
                 LOG.exception("Enrichment failure url=%s", message.url)
                 self.producer.publish_dlq(
                     {
                         "url": message.url,
                         "content_hash": message.content_hash,
-                        "error": "enrich_failure",
+                        "error": str(exc),
                     }
                 )
 
@@ -338,9 +482,14 @@ class EnrichmentWorker:
 
 
 class BulkIndexWorker:
-    """Consumes EnrichedDocument and bulk indexes into Elasticsearch."""
+    """Consumes EnrichedDocument, bulk indexes into Elasticsearch, and routes errors to DLQ."""
 
-    def __init__(self, batch_bytes: int = 5_000_000, batch_size: int = 500):
+    def __init__(
+        self,
+        batch_bytes: int = 5_000_000,
+        batch_size: int = 500,
+        dlq_publisher: Optional[Any] = None,
+    ):
         try:
             from elasticsearch import Elasticsearch  # type: ignore
             from elasticsearch.helpers import bulk  # type: ignore
@@ -353,6 +502,28 @@ class BulkIndexWorker:
         self._bulk = bulk
         self.batch_bytes = batch_bytes
         self.batch_size = batch_size
+        self._dlq_publisher = dlq_publisher
+
+    def _get_dlq_publisher(self) -> Optional[Any]:
+        if self._dlq_publisher is None:
+            try:
+                self._dlq_publisher = KafkaJSONPublisher(
+                    bootstrap_servers=settings.KAFKA_BOOTSTRAP_SERVERS,
+                    topic=settings.INDEX_REQUEST_TOPIC,
+                    dlq_topic=settings.INDEX_REQUEST_DLQ_TOPIC,
+                    client_id=settings.KAFKA_CLIENT_ID,
+                )
+            except RuntimeError:
+                LOG.warning(
+                    "kafka-python unavailable; BulkIndexWorker DLQ publishing disabled"
+                )
+                return None
+        return self._dlq_publisher
+
+    def _publish_dlq(self, payload: Dict[str, Any]) -> None:
+        publisher = self._get_dlq_publisher()
+        if publisher is not None:
+            publisher.publish_dlq(payload)
 
     def _connect(self):
         return self._es_class(
@@ -372,6 +543,7 @@ class BulkIndexWorker:
                 "title": doc.title,
                 "content": doc.content,
                 "language": doc.language,
+                "content_hash": doc.content_hash,
                 "discovered_at": doc.discovered_at,
                 "indexed_at": doc.fetched_at,
                 "depth": doc.depth,
@@ -400,9 +572,61 @@ class BulkIndexWorker:
         if actions:
             self._flush(client, actions)
 
+    @staticmethod
+    def _serialize_action(action: dict) -> dict:
+        return json.loads(json.dumps(action, default=str))
+
     def _flush(self, client, actions: List[dict]) -> None:
+        actions_by_id = {action["_id"]: action for action in actions}
         try:
-            self._bulk(client, actions)
-            LOG.info("Indexed batch size=%s", len(actions))
-        except Exception:
+            result = self._bulk(
+                client,
+                actions,
+                raise_on_error=False,
+                raise_on_exception=False,
+            )
+            success_count = len(actions)
+            errors: List[Any] = []
+            if isinstance(result, tuple) and len(result) == 2:
+                success_count, errors = result
+            if errors:
+                for item in errors:
+                    op_name = next(iter(item.keys()), "index") if isinstance(item, dict) else "index"
+                    detail = item.get(op_name, {}) if isinstance(item, dict) else {"error": str(item)}
+                    doc_id = detail.get("_id")
+                    original = actions_by_id.get(doc_id)
+                    source = (original or {}).get("_source", {})
+                    self._publish_dlq(
+                        {
+                            "_id": doc_id,
+                            "url": source.get("url"),
+                            "status": detail.get("status"),
+                            "error": detail.get("error") or str(item),
+                            "action": self._serialize_action(original)
+                            if original
+                            else None,
+                        }
+                    )
+                LOG.warning(
+                    "Indexed batch succeeded=%s failed=%s (routed to DLQ)",
+                    success_count,
+                    len(errors),
+                )
+            else:
+                LOG.info("Indexed batch size=%s", success_count)
+        except Exception as exc:
             LOG.exception("Bulk index failure for batch size=%s", len(actions))
+            for action in actions:
+                source = action.get("_source", {})
+                self._publish_dlq(
+                    {
+                        "_id": action.get("_id"),
+                        "url": source.get("url"),
+                        "error": str(exc),
+                        "action": self._serialize_action(action),
+                    }
+                )
+
+    def close(self) -> None:
+        if self._dlq_publisher is not None:
+            self._dlq_publisher.close()

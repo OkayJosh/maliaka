@@ -79,7 +79,7 @@ nginx/                 Edge proxy configuration for production
 (Referenced in `docs/arch_scale_100B_40B.mmd`)
 
 1. **Client → Cloudflare/Nginx**
-2. **Nginx → Django SearchView** (`/api/v1/search`)
+2. **Nginx → Django SearchView** (`/api/v1/search/`)
 3. **Serializer validation** (`SearchQuerySerializer`)
 4. **Elasticsearch query** via
    `search_service.infrastructure.search_client`
@@ -94,15 +94,22 @@ nginx/                 Edge proxy configuration for production
   "page_size": 10,
   "total_results": 12345,
   "results": [
-    {"url": "...", "title": "...", "snippet": "...", "score": 1.23}
+    {
+      "url": "...",
+      "title": "...",
+      "snippet": "...",
+      "score": 1.23,
+      "language": "en",
+      "indexed_at": "2026-12-26T14:21:08Z"
+    }
   ],
-  "timing_ms": 23
+  "timing_ms": {"total": 23}
 }
 ```
 
 ### Suggestions Route
 
-* `/api/v1/suggest`
+* `/api/v1/suggestions/`
 * Uses `get_search_suggestions` to query ES prefix analyzer.
 
 ---
@@ -126,20 +133,19 @@ Topics are configurable in Django settings.
 ### Storage
 
 * Crawl frontier persisted in Postgres
-  (`CrawlUrlModel`, `RecrawlJobModel`)
-* Raw HTML stored via `FileSystemBlobStore`
-  under `RAW_BLOB_STORE_PATH`
+  (`CrawlUrlModel`, `RecrawlJobModel`), including HTTP cache validators (`etag`, `last_modified`, `content_hash`) for conditional GETs
+* Raw HTML stored via `build_blob_store()` (`FileSystemBlobStore` under `RAW_BLOB_STORE_PATH`, or `S3BlobStore` for S3/MinIO when `RAW_BLOB_STORE_BACKEND=s3`); Kafka `raw_fetched_pages` events carry `blob_key` references rather than raw HTML bodies
 
 ### Worker Processes (Management Commands)
 
-| Worker                 | Purpose                                                    |
-| ---------------------- | ---------------------------------------------------------- |
-| `run_fetch_worker`     | Fetch URLs → store blob → emit `raw_fetched_pages`         |
-| `run_parse_worker`     | Extract links/text → update frontier → emit `parsed_pages` |
-| `run_enrich_worker`    | Normalize, dedupe, clean → emit `enriched_documents`       |
-| `run_index_worker`     | Bulk index documents into Elasticsearch                    |
-| `run_recrawl_worker`   | Consume recrawl events → publish URLs to `raw_fetch`       |
-| `enqueue_due_recrawls` | Schedule recrawls based on deadlines/SLA                   |
+| Worker                 | Purpose                                                                                      |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| `run_fetch_worker`     | Enforce `robots.txt` + per-domain delay, conditional GETs → store blob → emit `blob_key` ref |
+| `run_parse_worker`     | Load HTML from blob store → extract links/text → update frontier → emit `parsed_pages`       |
+| `run_enrich_worker`    | Compute canonical URL-hash upsert key (`dedupe_key`) → emit `enriched_documents`             |
+| `run_index_worker`     | Bulk upsert into Elasticsearch by canonical URL hash; route per-item/batch failures to DLQ   |
+| `run_recrawl_worker`   | Consume recrawl events → publish URLs to `raw_fetch`                                         |
+| `enqueue_due_recrawls` | Schedule recrawls based on deadlines/SLA                                                     |
 
 ### Celery Beat
 
@@ -158,24 +164,25 @@ Topics are configurable in Django settings.
 
 ## 6. API Endpoints (`/api/v1/`)
 
-| Method | Path                | Description                  |
-| ------ | ------------------- | ---------------------------- |
-| GET    | `/search`           | Search documents in ES       |
-| GET    | `/suggest`          | Query suggestions            |
-| POST   | `/recrawl`          | Create recrawl job & enqueue |
-| GET    | `/recrawl/{job_id}` | Recrawl job status           |
-| GET    | `/recrawl/jobs`     | List recent recrawl jobs     |
-| POST   | `/crawl`            | Seed a new crawl URL         |
-| GET    | `/crawl/jobs`       | List crawl jobs              |
-| GET    | `/crawl/{job_id}`   | Crawl frontier introspection |
+| Method | Path                          | Description                                    |
+| ------ | ----------------------------- | ---------------------------------------------- |
+| GET    | `/search/`                    | Search documents in ES                         |
+| GET    | `/suggestions/`               | Query autocomplete suggestions                 |
+| POST   | `/recrawl-requests/`          | Create recrawl job & enqueue (`id` / `job_id`) |
+| GET    | `/recrawl-jobs/`              | List recent recrawl jobs                       |
+| GET    | `/jobs/<uuid:job_id>/`        | Recrawl job lifecycle status                   |
+| POST   | `/crawl-requests/`            | Seed a new crawl URL into the frontier         |
+| GET    | `/crawl-jobs/`                | List recent crawl frontier jobs                |
+| GET    | `/crawl-jobs/<uuid:job_id>/`  | Crawl frontier job detail                      |
 
 **Note:**
-DRF viewsets & serializers are the source of truth; update this table after modifying endpoints.
+DRF views in `backend/search_service/interfaces/api/urls.py` and serializers are the source of truth; update this table after modifying endpoints.
 
 ---
 
 ## 7. Frontend Hooks
 
+* Design system spec: `DESIGN.md` (blueprint hairline UI, Signal Teal `#0f766e` accent, `Inter` + `Geist Mono`)
 * Components live under `frontend/src/components/`:
 
   * `SearchPage`
@@ -186,7 +193,6 @@ DRF viewsets & serializers are the source of truth; update this table after modi
   * Injects bearer token
   * Automatically prepends `/api/v1`
 * Styling: `frontend/src/styles.css`
-  (Keep Vite defaults unless migrating to a design system)
 
 ---
 

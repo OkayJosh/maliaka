@@ -23,10 +23,13 @@ class RecrawlRequestSerializer(serializers.Serializer):
 
 
 class RecrawlJobSerializer(serializers.ModelSerializer):
+    job_id = serializers.UUIDField(source="id", read_only=True)
+
     class Meta:
         model = RecrawlJobModel
         fields = [
             "id",
+            "job_id",
             "url",
             "status",
             "created_at",

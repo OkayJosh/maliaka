@@ -53,7 +53,8 @@ class Command(BaseCommand):
                 batch.append(
                     RawFetchedPage(
                         url=payload["url"],
-                        html=payload["html"],
+                        blob_key=payload.get("blob_key"),
+                        html=payload.get("html"),
                         headers=payload.get("headers", {}),
                         content_type=payload.get("content_type", ""),
                         fetched_at=datetime.fromisoformat(payload["fetched_at"]),

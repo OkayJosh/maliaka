@@ -1,5 +1,5 @@
 import logging
-from typing import Dict
+from typing import Dict, Optional
 from urllib import robotparser
 from urllib.parse import urlsplit
 
@@ -9,7 +9,7 @@ LOG = logging.getLogger(__name__)
 
 
 class RobotsCache:
-    """Caches robots.txt directives per origin."""
+    """Caches robots.txt directives and crawl-delay per origin."""
 
     def __init__(
         self,
@@ -22,15 +22,21 @@ class RobotsCache:
         self._session = session or requests.Session()
         self._cache: Dict[str, robotparser.RobotFileParser] = {}
 
-    def is_allowed(self, url: str) -> bool:
+    def _get_parser(self, url: str) -> Optional[robotparser.RobotFileParser]:
         parsed = urlsplit(url)
         if not parsed.scheme or not parsed.netloc:
-            return False
+            return None
         origin = f"{parsed.scheme}://{parsed.netloc}"
         parser = self._cache.get(origin)
         if parser is None:
             parser = self._build_parser(origin)
             self._cache[origin] = parser
+        return parser
+
+    def is_allowed(self, url: str) -> bool:
+        parser = self._get_parser(url)
+        if parser is None:
+            return False
         allowed = parser.can_fetch(self.user_agent, url)
         LOG.debug(
             "Robots check user_agent=%s url=%s allowed=%s",
@@ -39,6 +45,18 @@ class RobotsCache:
             allowed,
         )
         return allowed
+
+    def crawl_delay(self, url: str) -> Optional[float]:
+        parser = self._get_parser(url)
+        if parser is None:
+            return None
+        delay = parser.crawl_delay(self.user_agent)
+        if delay is None:
+            return None
+        try:
+            return max(0.0, float(delay))
+        except (TypeError, ValueError):
+            return None
 
     def _build_parser(self, origin: str) -> robotparser.RobotFileParser:
         robots_url = f"{origin.rstrip('/')}/robots.txt"

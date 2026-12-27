@@ -77,6 +77,22 @@ class DjangoCrawlFrontier:
                 )
         return [CrawlQueueEntry(url=obj.url, depth=obj.depth) for obj in selected]
 
+    def get_cache_metadata(self, urls: Sequence[str]) -> dict[str, dict[str, str]]:
+        """Return stored HTTP cache validators and content hashes for a batch of URLs."""
+        if not urls:
+            return {}
+        rows = CrawlUrlModel.objects.filter(url__in=list(urls)).values(
+            "url", "etag", "last_modified", "content_hash"
+        )
+        return {
+            row["url"]: {
+                "etag": row["etag"] or "",
+                "last_modified": row["last_modified"] or "",
+                "content_hash": row["content_hash"] or "",
+            }
+            for row in rows
+        }
+
     def mark_processed(self, processed: Sequence[CrawlProcessedUrl]) -> None:
         now = timezone.now()
         for item in processed:
@@ -93,6 +109,12 @@ class DjangoCrawlFrontier:
                 fields["error_message"] = item.error_message or ""
             elif status == "failed":
                 fields["error_message"] = item.error_message or ""
+            if item.etag is not None:
+                fields["etag"] = item.etag[:255]
+            if item.last_modified is not None:
+                fields["last_modified"] = item.last_modified[:255]
+            if item.content_hash is not None:
+                fields["content_hash"] = item.content_hash[:64]
             CrawlUrlModel.objects.filter(url=item.url).update(**fields)
 
     def enqueue_links(self, links: Sequence[DiscoveredLink]) -> None:

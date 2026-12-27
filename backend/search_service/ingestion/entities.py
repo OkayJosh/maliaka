@@ -50,6 +50,9 @@ class CrawlProcessedUrl:
     depth: int
     status: str
     error_message: Optional[str] = None
+    etag: Optional[str] = None
+    last_modified: Optional[str] = None
+    content_hash: Optional[str] = None
 
 
 @dataclass(frozen=True)
