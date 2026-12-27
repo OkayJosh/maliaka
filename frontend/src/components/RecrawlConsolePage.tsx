@@ -68,8 +68,10 @@ const extractDomain = (rawUrl: string) => {
 
 const stripProtocol = (rawUrl: string) => rawUrl.replace(/^https?:\/\//i, "");
 
-const shortId = (id: string) =>
-  id.length > 14 ? `${id.slice(0, 12)}…` : id;
+const shortId = (id?: string | null) => {
+  if (!id) return "—";
+  return id.length > 14 ? `${id.slice(0, 12)}…` : id;
+};
 
 const LinkIcon: React.FC = () => (
   <svg
@@ -548,12 +550,12 @@ export const RecrawlConsolePage: React.FC = () => {
           </div>
 
           <div className="job-list">
-            {recrawlJobs.map((job) => (
+            {recrawlJobs.map((job, idx) => (
               <button
-                key={job.id}
+                key={job.id || `${job.url}-${idx}`}
                 type="button"
-                className={`job-row ${jobId === job.id ? "active" : ""}`}
-                onClick={() => setJobId(job.id)}
+                className={`job-row ${job.id && jobId === job.id ? "active" : ""}`}
+                onClick={() => job.id && setJobId(job.id)}
               >
                 <div className="job-row__main">
                   <span

@@ -144,6 +144,28 @@ class RecrawlRequestViewTests(AuthenticatedAPITestCase):
         self.assertIn("url", data)
         self.assertIn("Enter a valid URL.", data["url"][0])
 
+    def test_recrawl_job_list_returns_ids_and_timestamps(self):
+        job = RecrawlJobModel.objects.create(
+            url="https://recrawl-list.example.com",
+            status="in_progress",
+            error_message="",
+        )
+
+        response = self.client.get(reverse("recrawl-job-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.json()
+        self.assertIn("results", data)
+        matched = next(
+            (item for item in data["results"] if item.get("id") == str(job.id)),
+            None,
+        )
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["job_id"], str(job.id))
+        self.assertEqual(matched["url"], "https://recrawl-list.example.com")
+        self.assertEqual(matched["status"], "in_progress")
+        self.assertIsNotNone(matched.get("created_at"))
+
 
 class CrawlRequestViewTests(AuthenticatedAPITestCase):
     def test_crawl_request_creates_pending_job(self):
