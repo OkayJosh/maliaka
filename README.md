@@ -132,20 +132,20 @@ Topics are configurable in Django settings.
 
 ### Storage
 
-* Crawl frontier persisted in Postgres
-  (`CrawlUrlModel`, `RecrawlJobModel`), including HTTP cache validators (`etag`, `last_modified`, `content_hash`) for conditional GETs
+* Crawl frontier, recrawl jobs, and discovered link graph persisted in Postgres
+  (`CrawlUrlModel` with HTTP cache validators `etag`/`last_modified`/`content_hash`, `RecrawlJobModel`, `PageLinkModel`)
 * Raw HTML stored via `build_blob_store()` (`FileSystemBlobStore` under `RAW_BLOB_STORE_PATH`, or `S3BlobStore` for S3/MinIO when `RAW_BLOB_STORE_BACKEND=s3`); Kafka `raw_fetched_pages` events carry `blob_key` references rather than raw HTML bodies
 
 ### Worker Processes (Management Commands)
 
-| Worker                 | Purpose                                                                                      |
-| ---------------------- | -------------------------------------------------------------------------------------------- |
-| `run_fetch_worker`     | Enforce `robots.txt` + per-domain delay, conditional GETs → store blob → emit `blob_key` ref |
-| `run_parse_worker`     | Load HTML from blob store → extract links/text → update frontier → emit `parsed_pages`       |
-| `run_enrich_worker`    | Compute canonical URL-hash upsert key (`dedupe_key`) → emit `enriched_documents`             |
-| `run_index_worker`     | Bulk upsert into Elasticsearch by canonical URL hash; route per-item/batch failures to DLQ   |
-| `run_recrawl_worker`   | Consume recrawl events → publish URLs to `raw_fetch`                                         |
-| `enqueue_due_recrawls` | Schedule recrawls based on deadlines/SLA                                                     |
+| Worker                 | Purpose                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `run_fetch_worker`     | Enforce `robots.txt` + per-domain delay, conditional GETs, optional Playwright JS tier → store blob → emit ref      |
+| `run_parse_worker`     | Load blob → strip boilerplate to Markdown + metadata, record `PageLinkModel` edges + frontier → emit `parsed_pages` |
+| `run_enrich_worker`    | Quality/spam filter, SimHash near-dedupe, heading-aware chunking, backlinks & authority → emit `enriched_documents` |
+| `run_index_worker`     | Bulk upsert pages + citation chunks into Elasticsearch by canonical URL hash; route per-item/batch failures to DLQ  |
+| `run_recrawl_worker`   | Consume recrawl events → publish URLs to `raw_fetch`                                                                |
+| `enqueue_due_recrawls` | Schedule recrawls based on deadlines/SLA                                                                            |
 
 ### Celery Beat
 

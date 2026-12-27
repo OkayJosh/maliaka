@@ -306,10 +306,21 @@ class PipelineStageTests(TestCase):
     def test_enrichment_worker_uses_stable_canonical_url_upsert_key(self):
         worker = EnrichmentWorker()
         worker.producer = _StubProducer()
+        first_body = (
+            "Malaika indexes domain-scoped documentation with strict freshness SLAs, "
+            "deterministic inverted-index retrieval, replayable raw HTML blob storage, "
+            "and verifiable provenance metadata across every crawled document version."
+        )
+        second_body = (
+            "Malaika updated its domain-scoped documentation pipeline with clean "
+            "Markdown extraction, heading-aware passage chunking, SimHash deduplication, "
+            "and link-graph domain authority signals for accurate agent retrieval."
+        )
         first = ParsedPage(
             url="HTTPS://Example.COM/path#top",
             title="Example v1",
-            text="original body",
+            text=first_body,
+            markdown=f"# Example v1\n\n{first_body}",
             language="en",
             links=[],
             content_hash="hash_v1",
@@ -319,7 +330,8 @@ class PipelineStageTests(TestCase):
         second = ParsedPage(
             url="https://example.com/path",
             title="Example v2",
-            text="updated body",
+            text=second_body,
+            markdown=f"# Example v2\n\n{second_body}",
             language="en",
             links=[],
             content_hash="hash_v2",

@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ class RawFetchedPage:
 
 @dataclass(frozen=True)
 class ParsedPage:
-    """Structured page representation after HTML parsing/cleanup."""
+    """Structured page representation after boilerplate removal and Markdown extraction."""
 
     url: str
     title: str
@@ -43,11 +43,17 @@ class ParsedPage:
     content_hash: str
     fetched_at: datetime
     depth: int = 0
+    markdown: str = ""
+    canonical_url: Optional[str] = None
+    domain: str = ""
+    author: Optional[str] = None
+    published_at: Optional[str] = None
+    modified_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class EnrichedDocument:
-    """Normalized document ready for indexing and downstream enrichment."""
+    """Normalized, chunked, quality-scored document ready for indexing."""
 
     url: str
     title: str
@@ -60,6 +66,16 @@ class EnrichedDocument:
     discovered_at: datetime
     fetched_at: datetime
     depth: int = 0
+    markdown: str = ""
+    canonical_url: Optional[str] = None
+    domain: str = ""
+    author: Optional[str] = None
+    published_at: Optional[str] = None
+    modified_at: Optional[str] = None
+    chunks: List[Dict[str, Any]] = field(default_factory=list)
+    simhash: str = ""
+    quality_score: float = 1.0
+    authority_score: float = 0.0
 
 
 @dataclass(frozen=True)

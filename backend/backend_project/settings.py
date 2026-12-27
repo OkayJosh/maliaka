@@ -172,6 +172,35 @@ CRAWLER_IGNORE_ROBOTS = os.environ.get("CRAWLER_IGNORE_ROBOTS", "0") == "1"
 CRAWLER_PER_DOMAIN_DELAY_SECONDS = float(
     os.environ.get("CRAWLER_PER_DOMAIN_DELAY_SECONDS", "0.5")
 )
+CRAWLER_JS_RENDERING_ENABLED = (
+    os.environ.get("CRAWLER_JS_RENDERING_ENABLED", "0") == "1"
+)
+CRAWLER_JS_RENDER_TIMEOUT_MS = int(
+    os.environ.get("CRAWLER_JS_RENDER_TIMEOUT_MS", "15000")
+)
+CRAWLER_JS_MIN_TEXT_CHARS = int(
+    os.environ.get("CRAWLER_JS_MIN_TEXT_CHARS", "120")
+)
+
+# Enrichment quality, chunking, and near-duplicate defaults
+ENRICHMENT_MIN_QUALITY_SCORE = float(
+    os.environ.get("ENRICHMENT_MIN_QUALITY_SCORE", "0.25")
+)
+ENRICHMENT_SIMHASH_MAX_DISTANCE = int(
+    os.environ.get("ENRICHMENT_SIMHASH_MAX_DISTANCE", "3")
+)
+ENRICHMENT_DROP_LOW_QUALITY = (
+    os.environ.get("ENRICHMENT_DROP_LOW_QUALITY", "1") == "1"
+)
+ENRICHMENT_DROP_NEAR_DUPLICATES = (
+    os.environ.get("ENRICHMENT_DROP_NEAR_DUPLICATES", "1") == "1"
+)
+ENRICHMENT_CHUNK_TARGET_TOKENS = int(
+    os.environ.get("ENRICHMENT_CHUNK_TARGET_TOKENS", "400")
+)
+ENRICHMENT_CHUNK_MAX_TOKENS = int(
+    os.environ.get("ENRICHMENT_CHUNK_MAX_TOKENS", "550")
+)
 _crawler_allowed = _split_env_list(
     os.environ.get("CRAWLER_ALLOWED_SCHEMES", "http,https")
 ) or ["http", "https"]

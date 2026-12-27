@@ -55,11 +55,17 @@ class Command(BaseCommand):
                         url=payload["url"],
                         title=payload.get("title", payload["url"]),
                         text=payload.get("text", ""),
+                        markdown=payload.get("markdown", ""),
                         language=payload.get("language", "und"),
                         links=payload.get("links", []),
                         content_hash=payload["content_hash"],
                         fetched_at=datetime.fromisoformat(payload["fetched_at"]),
                         depth=payload.get("depth", 0),
+                        canonical_url=payload.get("canonical_url"),
+                        domain=payload.get("domain", ""),
+                        author=payload.get("author"),
+                        published_at=payload.get("published_at"),
+                        modified_at=payload.get("modified_at"),
                     )
                 )
                 if len(batch) >= batch_size:

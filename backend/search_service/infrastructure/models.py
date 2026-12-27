@@ -66,3 +66,25 @@ class CrawlUrlModel(models.Model):
 
     def __str__(self):
         return f"{self.url} ({self.status})"
+
+
+class PageLinkModel(models.Model):
+    """Directed link-graph edges discovered during parsing for backlinks & authority."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    source_url = models.URLField(max_length=1000)
+    target_url = models.URLField(max_length=1000, db_index=True)
+    source_domain = models.CharField(max_length=255, db_index=True)
+    target_domain = models.CharField(max_length=255, db_index=True)
+    discovered_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source_url", "target_url"],
+                name="uniq_page_link_edge",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.source_url} -> {self.target_url}"
