@@ -209,12 +209,9 @@ class PageDiscoveryCrawler:
             href = anchor["href"].strip()
             if not href:
                 continue
-            absolute = urljoin(base_url, href)
-            normalized = self._normalize_url(absolute)
-            if not normalized:
-                normalized = self._normalize_url(
-                    self._coerce_schemeless_href(href, base_scheme)
-                )
+            coerced = self._coerce_schemeless_href(href, base_scheme)
+            candidate = coerced if coerced is not None else urljoin(base_url, href)
+            normalized = self._normalize_url(candidate)
             if normalized:
                 links.add(normalized)
         return links
@@ -227,10 +224,37 @@ class PageDiscoveryCrawler:
             return None
         if href.startswith("//"):
             return f"{default_scheme}:{href}"
-        # Heuristic: treat bare hostnames (foo.com/bar) as external and prefix a scheme.
-        if "." in parsed.path.split("/", 1)[0]:
-            return f"{default_scheme}://{href.lstrip('/')}"
-        return None
+        if href.startswith(("/", "./", "../", "#", "?")):
+            return None
+        first_segment = parsed.path.split("/", 1)[0]
+        if "." not in first_segment:
+            return None
+        suffix = first_segment.rsplit(".", 1)[-1].lower()
+        file_extensions = {
+            "html",
+            "htm",
+            "php",
+            "asp",
+            "aspx",
+            "jsp",
+            "pdf",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "svg",
+            "webp",
+            "css",
+            "js",
+            "json",
+            "xml",
+            "txt",
+            "csv",
+            "zip",
+        }
+        if suffix in file_extensions:
+            return None
+        return f"{default_scheme}://{href.lstrip('/')}"
 
     def _normalize_url(self, url: str) -> Optional[str]:
         if not url:
