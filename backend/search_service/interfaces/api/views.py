@@ -567,9 +567,7 @@ class RecrawlJobListView(APIView):
         limit = int(request.query_params.get("limit", 50) or 50)
         queryset = RecrawlJobModel.objects.order_by("-created_at")[:limit]
         serializer = RecrawlJobSerializer(queryset, many=True)
-        response = RecrawlJobListResponseSerializer(data={"results": serializer.data})
-        response.is_valid(raise_exception=False)
-        return Response(response.data, status=status.HTTP_200_OK)
+        return Response({"results": serializer.data}, status=status.HTTP_200_OK)
 
 
 @extend_schema(
@@ -681,9 +679,7 @@ class CrawlJobListView(APIView):
         limit = int(request.query_params.get("limit", 100) or 100)
         queryset = CrawlUrlModel.objects.order_by("-updated_at")[:limit]
         serializer = CrawlJobSerializer(queryset, many=True)
-        response = CrawlJobListResponseSerializer(data={"results": serializer.data})
-        response.is_valid(raise_exception=False)
-        return Response(response.data, status=status.HTTP_200_OK)
+        return Response({"results": serializer.data}, status=status.HTTP_200_OK)
 
 
 @extend_schema(
