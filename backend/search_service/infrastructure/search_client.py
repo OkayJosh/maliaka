@@ -113,9 +113,15 @@ def _execute_bm25(
     filters: Optional[SearchFilters],
     start_idx: int,
     end_idx: int,
+    index_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     es_query = _build_bm25_query(query, filters)
-    search = IndexedDocument.search().query(es_query)[start_idx:end_idx]
+    search_obj = (
+        IndexedDocument.search(index=index_name)
+        if index_name
+        else IndexedDocument.search()
+    )
+    search = search_obj.query(es_query)[start_idx:end_idx]
     response = search.execute()
     return response.to_dict()
 
@@ -125,6 +131,7 @@ def _execute_knn(
     filters: Optional[SearchFilters],
     k: int,
     embedding_provider: Optional[EmbeddingProvider] = None,
+    index_name: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     provider = embedding_provider or build_embedding_provider()
     if provider is None:
@@ -149,7 +156,12 @@ def _execute_knn(
             bool_filter["must_not"] = must_not_filters
         knn_body["filter"] = {"bool": bool_filter}
 
-    search = IndexedDocument.search().extra(knn=knn_body, size=k)
+    search_obj = (
+        IndexedDocument.search(index=index_name)
+        if index_name
+        else IndexedDocument.search()
+    )
+    search = search_obj.extra(knn=knn_body, size=k)
     response = search.execute()
     return response.to_dict()
 
@@ -163,10 +175,12 @@ def search_documents(
     mode: str = "bm25",
     rerank: bool = False,
     embedding_provider: Optional[EmbeddingProvider] = None,
+    index_name: Optional[str] = None,
 ):
     """
     Execute lexical (bm25), semantic (vector), or hybrid (BM25 + kNN via RRF)
-    retrieval with optional domain/language/freshness filters and reranking.
+    retrieval with optional domain/language/freshness filters, collection alias,
+    and reranking.
     """
     start = time.time()
     normalized_mode = (mode or "bm25").lower().strip()
@@ -174,14 +188,18 @@ def search_documents(
     end_idx = page * page_size
 
     if normalized_mode == "bm25" and not rerank:
-        payload = _execute_bm25(query, filters, start_idx, end_idx)
+        payload = _execute_bm25(
+            query, filters, start_idx, end_idx, index_name=index_name
+        )
         elapsed_ms = int((time.time() - start) * 1000)
         return payload, {"total": elapsed_ms}
 
     candidate_size = max(end_idx, min(100, page_size * 4))
 
     if normalized_mode == "bm25":
-        bm25_resp = _execute_bm25(query, filters, 0, candidate_size)
+        bm25_resp = _execute_bm25(
+            query, filters, 0, candidate_size, index_name=index_name
+        )
         hits = bm25_resp.get("hits", {}).get("hits", [])
         total = bm25_resp.get("hits", {}).get("total", {"value": len(hits)})
         if rerank and hits:
@@ -189,7 +207,11 @@ def search_documents(
         payload = {"hits": {"total": total, "hits": hits[start_idx:end_idx]}}
     elif normalized_mode == "vector":
         knn_resp = _execute_knn(
-            query, filters, candidate_size, embedding_provider=embedding_provider
+            query,
+            filters,
+            candidate_size,
+            embedding_provider=embedding_provider,
+            index_name=index_name,
         )
         hits = (knn_resp or {}).get("hits", {}).get("hits", [])
         if rerank and hits:
@@ -202,13 +224,19 @@ def search_documents(
         }
     else:
         # Hybrid: BM25 + kNN fused with Reciprocal Rank Fusion
-        bm25_resp = _execute_bm25(query, filters, 0, candidate_size)
+        bm25_resp = _execute_bm25(
+            query, filters, 0, candidate_size, index_name=index_name
+        )
         bm25_hits = bm25_resp.get("hits", {}).get("hits", [])
 
         knn_hits: List[Dict[str, Any]] = []
         try:
             knn_resp = _execute_knn(
-                query, filters, candidate_size, embedding_provider=embedding_provider
+                query,
+                filters,
+                candidate_size,
+                embedding_provider=embedding_provider,
+                index_name=index_name,
             )
             if knn_resp:
                 knn_hits = knn_resp.get("hits", {}).get("hits", [])

@@ -43,6 +43,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "search_service.interfaces.api.middleware.ObservabilityMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -133,6 +134,18 @@ CELERY_TIMEZONE = TIME_ZONE
 ES_HOST = os.environ.get("ES_HOST", "http://elasticsearch:9200")
 ES_INDEX = os.environ.get("ES_INDEX", "search_documents")
 ES_TIMEOUT = int(os.environ.get("ES_TIMEOUT", "30"))
+ES_NUMBER_OF_SHARDS = int(
+    os.environ.get("ES_NUMBER_OF_SHARDS", "1" if DEBUG else "3")
+)
+ES_NUMBER_OF_REPLICAS = int(
+    os.environ.get("ES_NUMBER_OF_REPLICAS", "0" if DEBUG else "1")
+)
+ES_REFRESH_INTERVAL = os.environ.get("ES_REFRESH_INTERVAL", "5s")
+
+# Observability (Prometheus + optional OpenTelemetry tracing)
+OTEL_ENABLED = os.environ.get("OTEL_ENABLED", "0") == "1"
+OTEL_SERVICE_NAME = os.environ.get("OTEL_SERVICE_NAME", "malaika-search")
+OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 
 ELASTICSEARCH_DSL = {
     "default": {

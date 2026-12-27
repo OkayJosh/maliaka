@@ -1,11 +1,13 @@
 from datetime import datetime, timedelta
+import difflib
 import hashlib
 from urllib.parse import urlsplit
 
+from django.db.models import Count
 from django.utils import timezone
 from django.conf import settings
 from django.shortcuts import get_object_or_404
-from rest_framework import status
+from rest_framework import exceptions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiExample, OpenApiTypes
@@ -14,17 +16,26 @@ from search_service.application.services import (
     build_context_response,
     build_search_response,
 )
+from search_service.ingestion.blob_store import build_blob_store
 from search_service.ingestion.content_extractor import extract_content
 from search_service.ingestion.frontier import DjangoCrawlFrontier, FrontierConfig
 from search_service.ingestion.publishers import KafkaJSONPublisher
-from search_service.infrastructure.models import CrawlUrlModel, RecrawlJobModel
+from search_service.infrastructure.models import (
+    CollectionModel,
+    CrawlUrlModel,
+    RecrawlJobModel,
+)
 from search_service.infrastructure.repositories import create_recrawl_job
 from search_service.infrastructure.search_client import (
     SearchFilters,
     search_documents,
     get_search_suggestions,
 )
+from search_service.interfaces.api.auth import mint_collection_api_key
 from search_service.interfaces.api.serializers import (
+    CollectionApiKeyCreateSerializer,
+    CollectionApiKeySerializer,
+    CollectionSerializer,
     ContextQuerySerializer,
     ContextResponseSerializer,
     PushDocumentSerializer,
@@ -41,6 +52,50 @@ from search_service.interfaces.api.serializers import (
     SearchResponseSerializer,
 )
 from search_service.interfaces.tasks.crawler import RecrawlService
+
+
+def _resolve_collection(request, requested_slug: str | None = None, required_scope: str | None = None):
+    """
+    Resolve active multi-tenant collection for a request and enforce scoped API
+    key boundaries (raising 403 on cross-collection or missing-scope access).
+    """
+    auth_ctx = request.auth if isinstance(request.auth, dict) else {}
+    auth_scope = auth_ctx.get("scope", "global")
+    bound_collection = auth_ctx.get("collection")
+    granted_scopes = auth_ctx.get("scopes") or ["*"]
+
+    if (
+        required_scope
+        and "*" not in granted_scopes
+        and required_scope not in granted_scopes
+    ):
+        raise exceptions.PermissionDenied(
+            f"API key is missing required '{required_scope}' scope."
+        )
+
+    slug = (requested_slug or "").strip()
+    if auth_scope == "collection" and bound_collection is not None:
+        if slug and slug != bound_collection.slug:
+            raise exceptions.PermissionDenied(
+                f"API key is scoped to collection '{bound_collection.slug}'."
+            )
+        return bound_collection
+
+    if slug:
+        return get_object_or_404(CollectionModel, slug=slug, is_active=True)
+    return None
+
+
+def _percentile(sorted_values: list[float], pct: float) -> float | None:
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return round(sorted_values[0], 2)
+    idx = (len(sorted_values) - 1) * pct
+    low = int(idx)
+    high = min(len(sorted_values) - 1, low + 1)
+    frac = idx - low
+    return round(sorted_values[low] * (1 - frac) + sorted_values[high] * frac, 2)
 
 
 def publish_parsed_pages(payloads: list[dict]) -> int:
@@ -117,9 +172,18 @@ class SearchView(APIView):
         page_size = serializer.validated_data["page_size"]
         mode = serializer.validated_data["mode"]
         rerank = serializer.validated_data["rerank"]
-        filters = SearchFilters(**serializer.get_normalized_filters())
+        collection = _resolve_collection(
+            request,
+            serializer.validated_data.get("collection"),
+            required_scope="search",
+        )
+        raw_filters = serializer.get_normalized_filters()
+        if collection and collection.allowed_domains and not raw_filters["include_domains"]:
+            raw_filters["include_domains"] = list(collection.allowed_domains)
+        filters = SearchFilters(**raw_filters)
+        index_name = collection.index_alias if collection else None
 
-        if filters.is_empty() and mode == "bm25" and not rerank:
+        if filters.is_empty() and mode == "bm25" and not rerank and not index_name:
             es_response, timing = search_documents(q, page, page_size)
         else:
             es_response, timing = search_documents(
@@ -129,6 +193,7 @@ class SearchView(APIView):
                 filters=filters,
                 mode=mode,
                 rerank=rerank,
+                index_name=index_name,
             )
         dto = build_search_response(
             q, page, page_size, es_response, {"total": timing["total"]}
@@ -167,7 +232,16 @@ class ContextView(APIView):
         limit = serializer.validated_data["limit"]
         mode = serializer.validated_data["mode"]
         rerank = serializer.validated_data["rerank"]
-        filters = SearchFilters(**serializer.get_normalized_filters())
+        collection = _resolve_collection(
+            request,
+            serializer.validated_data.get("collection"),
+            required_scope="context",
+        )
+        raw_filters = serializer.get_normalized_filters()
+        if collection and collection.allowed_domains and not raw_filters["include_domains"]:
+            raw_filters["include_domains"] = list(collection.allowed_domains)
+        filters = SearchFilters(**raw_filters)
+        index_name = collection.index_alias if collection else None
 
         es_response, timing = search_documents(
             q,
@@ -176,6 +250,7 @@ class ContextView(APIView):
             filters=filters,
             mode=mode,
             rerank=rerank,
+            index_name=index_name,
         )
         dto = build_context_response(
             q, es_response, max_tokens=max_tokens, timing_ms={"total": timing["total"]}
@@ -663,3 +738,226 @@ class CrawlJobDetailView(APIView):
         job = get_object_or_404(CrawlUrlModel, pk=job_id)
         serializer = CrawlJobSerializer(job)
         return Response(serializer.data)
+
+
+class CollectionListCreateView(APIView):
+    """List or create isolated vertical search collections."""
+
+    def get(self, request):
+        auth_ctx = request.auth if isinstance(request.auth, dict) else {}
+        if auth_ctx.get("scope") == "collection" and auth_ctx.get("collection"):
+            queryset = CollectionModel.objects.filter(pk=auth_ctx["collection"].pk)
+        else:
+            queryset = CollectionModel.objects.filter(is_active=True)
+        serializer = CollectionSerializer(queryset, many=True)
+        return Response({"results": serializer.data}, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        auth_ctx = request.auth if isinstance(request.auth, dict) else {}
+        if auth_ctx.get("scope") == "collection":
+            raise exceptions.PermissionDenied(
+                "Collection-scoped API keys cannot create new collections."
+            )
+        serializer = CollectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        slug = serializer.validated_data["slug"]
+        index_alias = (
+            serializer.validated_data.get("index_alias")
+            or f"{settings.ES_INDEX}_{slug.replace('-', '_')}"
+        )
+        collection = serializer.save(index_alias=index_alias)
+        response_data = CollectionSerializer(collection).data
+
+        if request.data.get("create_api_key"):
+            key_record, raw_token = mint_collection_api_key(
+                collection, name=f"{slug}-default"
+            )
+            response_data["api_key"] = {
+                **CollectionApiKeySerializer(key_record).data,
+                "token": raw_token,
+            }
+        return Response(response_data, status=status.HTTP_201_CREATED)
+
+
+class CollectionDetailView(APIView):
+    def get(self, request, slug: str):
+        collection = _resolve_collection(request, slug)
+        return Response(CollectionSerializer(collection).data)
+
+    def patch(self, request, slug: str):
+        auth_ctx = request.auth if isinstance(request.auth, dict) else {}
+        if auth_ctx.get("scope") == "collection":
+            raise exceptions.PermissionDenied(
+                "Collection-scoped API keys cannot modify collection policies."
+            )
+        collection = get_object_or_404(CollectionModel, slug=slug)
+        serializer = CollectionSerializer(collection, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class CollectionApiKeyCreateView(APIView):
+    """Mint a new scoped bearer API key bound to a single collection."""
+
+    def post(self, request, slug: str):
+        auth_ctx = request.auth if isinstance(request.auth, dict) else {}
+        if auth_ctx.get("scope") == "collection":
+            raise exceptions.PermissionDenied(
+                "Collection-scoped API keys cannot mint additional keys."
+            )
+        collection = get_object_or_404(CollectionModel, slug=slug, is_active=True)
+        serializer = CollectionApiKeyCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        key_record, raw_token = mint_collection_api_key(
+            collection,
+            name=serializer.validated_data["name"],
+            scopes=serializer.validated_data["scopes"],
+        )
+        data = CollectionApiKeySerializer(key_record).data
+        data["token"] = raw_token
+        return Response(data, status=status.HTTP_201_CREATED)
+
+
+class OpsSummaryView(APIView):
+    """Control-plane SLA adherence, staleness percentiles, and domain budget telemetry."""
+
+    def get(self, request):
+        now = timezone.now()
+        recrawl_counts = {
+            row["status"]: row["count"]
+            for row in RecrawlJobModel.objects.values("status").annotate(
+                count=Count("id")
+            )
+        }
+        crawl_counts = {
+            row["status"]: row["count"]
+            for row in CrawlUrlModel.objects.values("status").annotate(
+                count=Count("id")
+            )
+        }
+
+        completed_recrawls = list(
+            RecrawlJobModel.objects.filter(
+                status="completed", completed_at__isnull=False
+            ).values("created_at", "completed_at", "deadline")[:500]
+        )
+        durations_sec = sorted(
+            max(0.0, (row["completed_at"] - row["created_at"]).total_seconds())
+            for row in completed_recrawls
+        )
+        sla_total = 0
+        sla_met = 0
+        for row in completed_recrawls:
+            if row["deadline"] is not None:
+                sla_total += 1
+                if row["completed_at"] <= row["deadline"]:
+                    sla_met += 1
+        expired_count = recrawl_counts.get("expired", 0)
+        sla_denominator = sla_total + expired_count
+        sla_compliance_pct = (
+            round((sla_met / sla_denominator) * 100.0, 1)
+            if sla_denominator > 0
+            else 100.0
+        )
+
+        crawled_rows = list(
+            CrawlUrlModel.objects.filter(last_crawled_at__isnull=False).values_list(
+                "last_crawled_at", flat=True
+            )[:500]
+        )
+        staleness_minutes = sorted(
+            max(0.0, (now - ts).total_seconds() / 60.0) for ts in crawled_rows
+        )
+
+        robots_skipped = CrawlUrlModel.objects.filter(
+            status="skipped", error_message__icontains="robots"
+        ).count()
+
+        domain_totals: dict[str, int] = {}
+        for raw_url in CrawlUrlModel.objects.values_list("url", flat=True)[:500]:
+            domain = urlsplit(raw_url).netloc.lower().removeprefix("www.")
+            if domain:
+                domain_totals[domain] = domain_totals.get(domain, 0) + 1
+        top_domains = [
+            {"domain": d, "urls": count}
+            for d, count in sorted(
+                domain_totals.items(), key=lambda pair: pair[1], reverse=True
+            )[:8]
+        ]
+
+        return Response(
+            {
+                "recrawl": {
+                    "counts": recrawl_counts,
+                    "total": sum(recrawl_counts.values()),
+                    "sla_compliance_pct": sla_compliance_pct,
+                    "p50_duration_sec": _percentile(durations_sec, 0.50),
+                    "p95_duration_sec": _percentile(durations_sec, 0.95),
+                    "expired": expired_count,
+                    "failed": recrawl_counts.get("failed", 0),
+                },
+                "frontier": {
+                    "counts": crawl_counts,
+                    "total": sum(crawl_counts.values()),
+                    "p50_staleness_min": _percentile(staleness_minutes, 0.50),
+                    "p95_staleness_min": _percentile(staleness_minutes, 0.95),
+                    "robots_skipped": robots_skipped,
+                    "max_pages_per_domain": getattr(
+                        settings, "CRAWLER_MAX_PAGES_PER_DOMAIN", None
+                    ),
+                    "top_domains": top_domains,
+                },
+                "collections": CollectionModel.objects.filter(is_active=True).count(),
+            }
+        )
+
+
+class CrawlDiffView(APIView):
+    """Compare two stored raw HTML blobs as clean extracted Markdown unified diff."""
+
+    def get(self, request):
+        from_hash = (request.query_params.get("from_hash") or "").strip()
+        to_hash = (request.query_params.get("to_hash") or "").strip()
+        url = (request.query_params.get("url") or "https://example.com/").strip()
+        if not from_hash or not to_hash:
+            return Response(
+                {"detail": "Both 'from_hash' and 'to_hash' query parameters are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        store = build_blob_store()
+        from_html = store.read_html(from_hash)
+        to_html = store.read_html(to_hash)
+        if from_html is None or to_html is None:
+            return Response(
+                {"detail": "One or both requested blob hashes were not found in blob storage."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        from_md = extract_content(from_html, url).markdown.splitlines()
+        to_md = extract_content(to_html, url).markdown.splitlines()
+        diff_lines = list(
+            difflib.unified_diff(
+                from_md,
+                to_md,
+                fromfile=f"{from_hash[:12]}.md",
+                tofile=f"{to_hash[:12]}.md",
+                lineterm="",
+            )
+        )
+        added = sum(
+            1 for line in diff_lines if line.startswith("+") and not line.startswith("+++")
+        )
+        removed = sum(
+            1 for line in diff_lines if line.startswith("-") and not line.startswith("---")
+        )
+        return Response(
+            {
+                "from_hash": from_hash,
+                "to_hash": to_hash,
+                "added_lines": added,
+                "removed_lines": removed,
+                "diff_lines": diff_lines,
+            }
+        )

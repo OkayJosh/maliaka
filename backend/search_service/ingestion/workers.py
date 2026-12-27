@@ -38,6 +38,10 @@ from search_service.ingestion.quality import (
     score_content_quality,
 )
 from search_service.ingestion.robots import RobotsCache
+from search_service.infrastructure.telemetry import (
+    record_dlq_event,
+    record_pipeline_event,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -289,6 +293,7 @@ class RawFetchWorker:
             "depth": page.depth,
         }
         self.producer.publish(payload)
+        record_pipeline_event("fetch", "ok")
 
     def _publish_dlq(self, req: RawFetchRequest, exc: Exception) -> None:
         payload = {
@@ -298,6 +303,7 @@ class RawFetchWorker:
             "error": str(exc),
         }
         self.producer.publish_dlq(payload)
+        record_dlq_event("fetch")
 
     def process_batch(self, messages: List[RawFetchRequest]) -> None:
         if not messages:
@@ -445,6 +451,7 @@ class ParseWorker:
             "modified_at": page.modified_at,
         }
         self.producer.publish(payload)
+        record_pipeline_event("parse", "ok")
 
     def process_batch(self, messages: List[RawFetchedPage]) -> None:
         for message in messages:
@@ -452,6 +459,7 @@ class ParseWorker:
                 self._handle(message)
             except Exception as exc:
                 LOG.exception("Parse failure url=%s", message.url)
+                record_dlq_event("parse")
                 self.producer.publish_dlq(
                     {
                         "url": message.url,
@@ -645,6 +653,7 @@ class EnrichmentWorker:
             "depth": doc.depth,
         }
         self.producer.publish(payload)
+        record_pipeline_event("enrich", "ok")
 
     def process_batch(self, messages: List[ParsedPage]) -> None:
         for message in messages:
@@ -652,6 +661,7 @@ class EnrichmentWorker:
                 self._handle(message)
             except Exception as exc:
                 LOG.exception("Enrichment failure url=%s", message.url)
+                record_dlq_event("enrich")
                 self.producer.publish_dlq(
                     {
                         "url": message.url,
@@ -709,6 +719,7 @@ class BulkIndexWorker:
 
     def _publish_dlq(self, payload: Dict[str, Any]) -> None:
         publisher = self._get_dlq_publisher()
+        record_dlq_event("index")
         if publisher is not None:
             publisher.publish_dlq(payload)
 

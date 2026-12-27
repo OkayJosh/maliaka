@@ -1,16 +1,21 @@
 from django.urls import path
 
 from search_service.interfaces.api.views import (
-    SearchView,
+    CollectionApiKeyCreateView,
+    CollectionDetailView,
+    CollectionListCreateView,
     ContextView,
-    PushIndexView,
-    SuggestionView,
-    RecrawlRequestView,
-    JobStatusView,
-    RecrawlJobListView,
-    CrawlRequestView,
-    CrawlJobListView,
+    CrawlDiffView,
     CrawlJobDetailView,
+    CrawlJobListView,
+    CrawlRequestView,
+    JobStatusView,
+    OpsSummaryView,
+    PushIndexView,
+    RecrawlJobListView,
+    RecrawlRequestView,
+    SearchView,
+    SuggestionView,
 )
 
 urlpatterns = [
@@ -28,4 +33,21 @@ urlpatterns = [
         CrawlJobDetailView.as_view(),
         name="crawl-job-detail",
     ),
+    path(
+        "collections/",
+        CollectionListCreateView.as_view(),
+        name="collection-list",
+    ),
+    path(
+        "collections/<slug:slug>/",
+        CollectionDetailView.as_view(),
+        name="collection-detail",
+    ),
+    path(
+        "collections/<slug:slug>/keys/",
+        CollectionApiKeyCreateView.as_view(),
+        name="collection-key-create",
+    ),
+    path("ops/summary/", OpsSummaryView.as_view(), name="ops-summary"),
+    path("ops/diff/", CrawlDiffView.as_view(), name="ops-diff"),
 ]

@@ -1501,6 +1501,162 @@ input {
 }
 
 /* ==========================================================================
+   Phase 3: Search Quality Playground, SLA Telemetry & Change-Diff Viewer
+   ========================================================================== */
+
+.playground-controls {
+  width: 100%;
+  max-width: 660px;
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.search-stage--compact .playground-controls {
+  max-width: 720px;
+}
+
+.filter-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-muted);
+  background: var(--surface);
+  color: var(--ink-72);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.compare-col {
+  min-width: 0;
+}
+
+.compare-col + .compare-col {
+  border-left: 1px solid var(--border-faint);
+}
+
+.compare-col__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.compare-item {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.compare-item__rank {
+  font-size: 11.5px;
+  color: var(--signal-100);
+  margin-bottom: 4px;
+}
+
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-faint);
+  background: var(--bg-subtle);
+}
+
+.kpi-cell {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kpi-cell + .kpi-cell {
+  border-left: 1px solid var(--border-faint);
+}
+
+.kpi-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--ink-56);
+}
+
+.kpi-value {
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+.kpi-sub {
+  font-size: 11px;
+  color: var(--ink-40);
+}
+
+.diff-panel {
+  padding: 20px 24px 24px;
+  border-top: 1px solid var(--border-faint);
+  background: var(--bg-base);
+}
+
+.diff-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.diff-hash-input {
+  flex: 1;
+  min-width: 180px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-muted);
+  background: var(--surface);
+}
+
+.diff-output {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-muted);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-88);
+  overflow-x: auto;
+  max-height: 280px;
+}
+
+@media (max-width: 1023px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .compare-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .compare-col + .compare-col {
+    border-left: none;
+    border-top: 1px solid var(--border-faint);
+  }
+}
+
+/* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
 

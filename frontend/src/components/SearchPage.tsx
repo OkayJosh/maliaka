@@ -20,6 +20,14 @@ type SearchResponse = {
   timing_ms?: { total?: number };
 };
 
+type SearchMode = "bm25" | "hybrid" | "vector";
+
+type CollectionSummary = {
+  slug: string;
+  name: string;
+  index_alias: string;
+};
+
 const RECENT_STORAGE_KEY = "malaika.recent_queries.v1";
 
 const DEFAULT_CHIPS = ['site:ipcc.ch', '"net zero"', "language:en"];
@@ -120,7 +128,15 @@ export const SearchPage: React.FC = () => {
   const [totalResults, setTotalResults] = useState<number | null>(null);
   const [timingMs, setTimingMs] = useState<number | null>(null);
   const [rawResponse, setRawResponse] = useState<SearchResponse | null>(null);
-  const [viewMode, setViewMode] = useState<"cards" | "json">("cards");
+  const [viewMode, setViewMode] = useState<"cards" | "json" | "compare">("cards");
+  const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
+  const [rerank, setRerank] = useState(false);
+  const [compareResults, setCompareResults] = useState<{
+    bm25: SearchResponse | null;
+    hybrid: SearchResponse | null;
+  }>({ bm25: null, hybrid: null });
+  const [collections, setCollections] = useState<CollectionSummary[]>([]);
+  const [selectedCollection, setSelectedCollection] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastQuery, setLastQuery] = useState("");
@@ -151,6 +167,12 @@ export const SearchPage: React.FC = () => {
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
+  useEffect(() => {
+    apiFetch<{ results: CollectionSummary[] }>("/collections/")
+      .then((res) => setCollections(res?.results || []))
+      .catch(() => setCollections([]));
+  }, []);
+
   const persistRecentQuery = (query: string) => {
     setRecentQueries((prev) => {
       const next = [query, ...prev.filter((item) => item !== query)].slice(0, 4);
@@ -166,10 +188,21 @@ export const SearchPage: React.FC = () => {
   const performSearch = async (
     event?: React.FormEvent<HTMLFormElement>,
     overrideQuery?: string,
+    overrideOpts?: {
+      mode?: SearchMode;
+      rerank?: boolean;
+      collection?: string;
+      compare?: boolean;
+    },
   ) => {
     event?.preventDefault();
     const trimmedQuery = (overrideQuery ?? q).trim();
     if (!trimmedQuery) return;
+
+    const activeMode = overrideOpts?.mode ?? searchMode;
+    const activeRerank = overrideOpts?.rerank ?? rerank;
+    const activeCollection = overrideOpts?.collection ?? selectedCollection;
+    const isCompare = overrideOpts?.compare ?? viewMode === "compare";
 
     setIsInputFocused(false);
     setActiveIndex(-1);
@@ -177,25 +210,50 @@ export const SearchPage: React.FC = () => {
     setError(null);
     const startedAt = performance.now();
 
+    const buildParams = (mode: SearchMode, useRerank: boolean) => {
+      const params = new URLSearchParams({ q: trimmedQuery, mode });
+      if (useRerank) params.set("rerank", "true");
+      if (activeCollection) params.set("collection", activeCollection);
+      return params.toString();
+    };
+
     try {
-      const params = new URLSearchParams({ q: trimmedQuery });
-      const data = await apiFetch<SearchResponse>(
-        `/search/?${params.toString()}`,
-      );
-      const updatedResults = data?.results || [];
-      const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
-      setResults(updatedResults);
-      setTotalResults(
-        typeof data?.total_results === "number"
-          ? data.total_results
-          : updatedResults.length,
-      );
-      setTimingMs(
-        typeof data?.timing_ms?.total === "number"
-          ? data.timing_ms.total
-          : elapsed,
-      );
-      setRawResponse(data);
+      if (isCompare) {
+        const [bm25Data, hybridData] = await Promise.all([
+          apiFetch<SearchResponse>(`/search/?${buildParams("bm25", false)}`),
+          apiFetch<SearchResponse>(
+            `/search/?${buildParams("hybrid", activeRerank)}`,
+          ),
+        ]);
+        const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
+        setCompareResults({ bm25: bm25Data, hybrid: hybridData });
+        setResults(hybridData?.results || []);
+        setTotalResults(
+          typeof hybridData?.total_results === "number"
+            ? hybridData.total_results
+            : (hybridData?.results || []).length,
+        );
+        setTimingMs(hybridData?.timing_ms?.total ?? elapsed);
+        setRawResponse(hybridData);
+      } else {
+        const data = await apiFetch<SearchResponse>(
+          `/search/?${buildParams(activeMode, activeRerank)}`,
+        );
+        const updatedResults = data?.results || [];
+        const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
+        setResults(updatedResults);
+        setTotalResults(
+          typeof data?.total_results === "number"
+            ? data.total_results
+            : updatedResults.length,
+        );
+        setTimingMs(
+          typeof data?.timing_ms?.total === "number"
+            ? data.timing_ms.total
+            : elapsed,
+        );
+        setRawResponse(data);
+      }
       setLastQuery(trimmedQuery);
       setQ(trimmedQuery);
       persistRecentQuery(trimmedQuery);
@@ -321,7 +379,10 @@ export const SearchPage: React.FC = () => {
         </div>
         <div className="section-strip__status">
           <span className="live-dot" aria-hidden="true" />
-          <span className="status-label-full">BM25 · LIVE</span>
+          <span className="status-label-full">
+            {searchMode.toUpperCase()}
+            {rerank ? " + RERANK" : ""} · LIVE
+          </span>
           <span className="status-label-short">LIVE</span>
         </div>
       </div>
@@ -331,6 +392,63 @@ export const SearchPage: React.FC = () => {
           hasActiveResultsView ? "search-stage--compact" : ""
         }`}
       >
+        <div className="playground-controls" role="region" aria-label="Retrieval mode controls">
+          <div className="view-toggle" role="group" aria-label="Retrieval mode">
+            {(["bm25", "hybrid", "vector"] as SearchMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`view-toggle__btn ${searchMode === mode ? "active" : ""}`}
+                onClick={() => {
+                  setSearchMode(mode);
+                  if (lastQuery) {
+                    performSearch(undefined, lastQuery, { mode });
+                  }
+                }}
+              >
+                {mode === "bm25" ? "BM25" : mode === "hybrid" ? "Hybrid RRF" : "Vector"}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`filter-chip ${rerank ? "active" : ""}`}
+            aria-pressed={rerank}
+            onClick={() => {
+              const next = !rerank;
+              setRerank(next);
+              if (lastQuery) {
+                performSearch(undefined, lastQuery, { rerank: next });
+              }
+            }}
+          >
+            rerank: {rerank ? "on" : "off"}
+          </button>
+
+          {collections.length > 0 && (
+            <select
+              className="filter-select"
+              value={selectedCollection}
+              aria-label="Collection scope"
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedCollection(next);
+                if (lastQuery) {
+                  performSearch(undefined, lastQuery, { collection: next });
+                }
+              }}
+            >
+              <option value="">all collections</option>
+              {collections.map((c) => (
+                <option key={c.slug} value={c.slug}>
+                  {c.slug}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
         {!hasActiveResultsView && (
           <div className="search-hero-copy">
             <h1 className="search-hero-title">Search the index you own.</h1>
@@ -440,6 +558,63 @@ export const SearchPage: React.FC = () => {
           )}
         </form>
 
+        <div className="playground-controls" role="region" aria-label="Retrieval mode controls">
+          <div className="view-toggle" role="group" aria-label="Retrieval mode">
+            {(["bm25", "hybrid", "vector"] as SearchMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`view-toggle__btn ${searchMode === mode ? "active" : ""}`}
+                onClick={() => {
+                  setSearchMode(mode);
+                  if (lastQuery) {
+                    performSearch(undefined, lastQuery, { mode });
+                  }
+                }}
+              >
+                {mode === "bm25" ? "BM25" : mode === "hybrid" ? "Hybrid RRF" : "Vector"}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`filter-chip ${rerank ? "active" : ""}`}
+            aria-pressed={rerank}
+            onClick={() => {
+              const next = !rerank;
+              setRerank(next);
+              if (lastQuery) {
+                performSearch(undefined, lastQuery, { rerank: next });
+              }
+            }}
+          >
+            rerank: {rerank ? "on" : "off"}
+          </button>
+
+          {collections.length > 0 && (
+            <select
+              className="filter-select"
+              value={selectedCollection}
+              aria-label="Collection scope"
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedCollection(next);
+                if (lastQuery) {
+                  performSearch(undefined, lastQuery, { collection: next });
+                }
+              }}
+            >
+              <option value="">all collections</option>
+              {collections.map((c) => (
+                <option key={c.slug} value={c.slug}>
+                  {c.slug}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
         {!hasActiveResultsView && (
           <div className="recent-queries" aria-label="Quick queries">
             <span className="recent-queries__label">recent:</span>
@@ -506,6 +681,20 @@ export const SearchPage: React.FC = () => {
                 >
                   JSON
                 </button>
+                <button
+                  type="button"
+                  className={`view-toggle__btn ${
+                    viewMode === "compare" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setViewMode("compare");
+                    if (lastQuery) {
+                      performSearch(undefined, lastQuery, { compare: true });
+                    }
+                  }}
+                >
+                  Compare
+                </button>
               </div>
             )}
           </div>
@@ -567,6 +756,50 @@ export const SearchPage: React.FC = () => {
           <pre className="json-preview">
             {JSON.stringify(rawResponse, null, 2)}
           </pre>
+        )}
+
+        {!loading && !error && viewMode === "compare" && (
+          <div className="compare-grid" aria-label="BM25 versus Hybrid comparison">
+            {[
+              { label: "BM25 (Lexical)", data: compareResults.bm25 },
+              {
+                label: rerank ? "Hybrid RRF + Rerank" : "Hybrid RRF",
+                data: compareResults.hybrid,
+              },
+            ].map(({ label, data }) => (
+              <div key={label} className="compare-col">
+                <div className="compare-col__header">
+                  <span>{label}</span>
+                  <span className="mono tabular">
+                    {data?.results?.length ?? 0} hits ·{" "}
+                    {data?.timing_ms?.total ?? "—"}ms
+                  </span>
+                </div>
+                {(data?.results || []).map((item, idx) => (
+                  <article
+                    key={`${label}-${item.url}-${idx}`}
+                    className="compare-item"
+                  >
+                    <div className="compare-item__rank mono tabular">
+                      #{idx + 1} · score{" "}
+                      {typeof item.score === "number"
+                        ? item.score.toFixed(3)
+                        : "—"}
+                    </div>
+                    <a
+                      className="result-title"
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {item.title || item.url}
+                    </a>
+                    <p className="result-snippet">{item.snippet}</p>
+                  </article>
+                ))}
+              </div>
+            ))}
+          </div>
         )}
 
         {!loading && !error && lastQuery && results.length === 0 && (

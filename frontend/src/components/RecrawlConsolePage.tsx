@@ -14,6 +14,36 @@ type CrawlJob = {
   updated_at: string;
 };
 
+type OpsSummary = {
+  recrawl: {
+    counts: Record<string, number>;
+    total: number;
+    sla_compliance_pct: number;
+    p50_duration_sec: number | null;
+    p95_duration_sec: number | null;
+    expired: number;
+    failed: number;
+  };
+  frontier: {
+    counts: Record<string, number>;
+    total: number;
+    p50_staleness_min: number | null;
+    p95_staleness_min: number | null;
+    robots_skipped: number;
+    max_pages_per_domain: number | null;
+    top_domains: { domain: string; urls: number }[];
+  };
+  collections: number;
+};
+
+type DiffResponse = {
+  from_hash: string;
+  to_hash: string;
+  added_lines: number;
+  removed_lines: number;
+  diff_lines: string[];
+};
+
 const formatShortTime = (value: string | null) => {
   if (!value) return "—";
   try {
@@ -201,6 +231,12 @@ export const RecrawlConsolePage: React.FC = () => {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [domainFilter, setDomainFilter] = useState("");
   const [maxDepthFilter, setMaxDepthFilter] = useState<boolean>(true);
+  const [opsSummary, setOpsSummary] = useState<OpsSummary | null>(null);
+  const [fromHash, setFromHash] = useState("");
+  const [toHash, setToHash] = useState("");
+  const [diffResult, setDiffResult] = useState<DiffResponse | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
 
   const selectedRecrawlJob = useMemo(
     () => recrawlJobs.find((job) => job.id === jobId) || null,
@@ -227,10 +263,12 @@ export const RecrawlConsolePage: React.FC = () => {
   const loadJobTables = async () => {
     setHistoryLoading(true);
     try {
-      const [recrawlResponse, crawlResponse] = await Promise.all([
-        apiFetch<{ results: Job[] }>("/recrawl-jobs/?limit=25"),
-        apiFetch<{ results: CrawlJob[] }>("/crawl-jobs/?limit=25"),
-      ]);
+      const [recrawlResponse, crawlResponse, summaryResponse] =
+        await Promise.all([
+          apiFetch<{ results: Job[] }>("/recrawl-jobs/?limit=25"),
+          apiFetch<{ results: CrawlJob[] }>("/crawl-jobs/?limit=25"),
+          apiFetch<OpsSummary>("/ops/summary/").catch(() => null),
+        ]);
 
       const nextRecrawls = recrawlResponse?.results || [];
       setRecrawlJobs(nextRecrawls);
@@ -243,10 +281,34 @@ export const RecrawlConsolePage: React.FC = () => {
       if (!selectedCrawlId && nextCrawls[0]) {
         setSelectedCrawlId(nextCrawls[0].id);
       }
+
+      if (summaryResponse) {
+        setOpsSummary(summaryResponse);
+      }
     } catch (err: any) {
       setError(err?.message || "Unable to refresh job queues.");
     } finally {
       setHistoryLoading(false);
+    }
+  };
+
+  const runCrawlDiff = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!fromHash.trim() || !toHash.trim()) return;
+    setDiffLoading(true);
+    setDiffError(null);
+    setDiffResult(null);
+    try {
+      const params = new URLSearchParams({
+        from_hash: fromHash.trim(),
+        to_hash: toHash.trim(),
+      });
+      const data = await apiFetch<DiffResponse>(`/ops/diff/?${params.toString()}`);
+      setDiffResult(data);
+    } catch (err: any) {
+      setDiffError(err?.message || "Unable to compute blob diff.");
+    } finally {
+      setDiffLoading(false);
     }
   };
 
@@ -343,6 +405,49 @@ export const RecrawlConsolePage: React.FC = () => {
       <div className="ops-header">
         <h1 className="ops-header__title">Recrawl control plane</h1>
       </div>
+
+      {opsSummary && (
+        <div className="kpi-strip" aria-label="Freshness and SLA telemetry">
+          <div className="kpi-cell">
+            <span className="kpi-label">SLA COMPLIANCE</span>
+            <span className="kpi-value tabular">
+              {opsSummary.recrawl.sla_compliance_pct.toFixed(1)}%
+            </span>
+            <span className="kpi-sub mono tabular">
+              expired {opsSummary.recrawl.expired} · failed{" "}
+              {opsSummary.recrawl.failed}
+            </span>
+          </div>
+          <div className="kpi-cell">
+            <span className="kpi-label">RECRAWL LATENCY (P50 / P95)</span>
+            <span className="kpi-value tabular">
+              {opsSummary.recrawl.p50_duration_sec ?? "—"}s /{" "}
+              {opsSummary.recrawl.p95_duration_sec ?? "—"}s
+            </span>
+            <span className="kpi-sub mono tabular">
+              {opsSummary.recrawl.total} total jobs
+            </span>
+          </div>
+          <div className="kpi-cell">
+            <span className="kpi-label">INDEX STALENESS (P50 / P95)</span>
+            <span className="kpi-value tabular">
+              {opsSummary.frontier.p50_staleness_min ?? "—"}m /{" "}
+              {opsSummary.frontier.p95_staleness_min ?? "—"}m
+            </span>
+            <span className="kpi-sub mono tabular">
+              robots skipped {opsSummary.frontier.robots_skipped}
+            </span>
+          </div>
+          <div className="kpi-cell">
+            <span className="kpi-label">COLLECTIONS &amp; BUDGET</span>
+            <span className="kpi-value tabular">{opsSummary.collections}</span>
+            <span className="kpi-sub mono tabular">
+              cap{" "}
+              {opsSummary.frontier.max_pages_per_domain ?? "unbounded"}/domain
+            </span>
+          </div>
+        </div>
+      )}
 
       <div className="ops-grid ops-grid--controls">
         <div className="ops-cell">
@@ -571,6 +676,56 @@ export const RecrawlConsolePage: React.FC = () => {
 
           <CrawlJobDetail job={selectedCrawlJob} />
         </aside>
+      </div>
+
+      <div className="diff-panel" aria-label="Crawl change diff viewer">
+        <div className="detail-header">
+          <span className="detail-header__label">
+            CRAWL CHANGE-DIFF VIEWER (BLOB STORE)
+          </span>
+          {diffResult && (
+            <span className="mono tabular detail-header__domain">
+              +{diffResult.added_lines} / -{diffResult.removed_lines} lines
+            </span>
+          )}
+        </div>
+        <form className="diff-form" onSubmit={runCrawlDiff}>
+          <input
+            className="filter-input diff-hash-input mono"
+            type="text"
+            placeholder="from_hash (previous SHA-256)"
+            value={fromHash}
+            onChange={(e) => setFromHash(e.target.value)}
+            aria-label="Previous blob hash"
+          />
+          <input
+            className="filter-input diff-hash-input mono"
+            type="text"
+            placeholder="to_hash (latest SHA-256)"
+            value={toHash}
+            onChange={(e) => setToHash(e.target.value)}
+            aria-label="Latest blob hash"
+          />
+          <button
+            type="submit"
+            className="btn btn-ghost"
+            disabled={!fromHash.trim() || !toHash.trim() || diffLoading}
+          >
+            {diffLoading ? "Diffing…" : "Compare blobs"}
+          </button>
+        </form>
+        {diffError && (
+          <div className="detail-error-strip" role="alert">
+            <span>{diffError}</span>
+          </div>
+        )}
+        {diffResult && (
+          <pre className="diff-output mono">
+            {diffResult.diff_lines.length > 0
+              ? diffResult.diff_lines.join("\n")
+              : "No Markdown content differences between these blobs."}
+          </pre>
+        )}
       </div>
     </section>
   );

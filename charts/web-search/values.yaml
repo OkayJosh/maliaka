@@ -14,6 +14,13 @@ config:
     CELERY_RESULT_BACKEND: redis://redis-master:6379/1
     ES_HOST: http://es-master:9200
     ES_INDEX: search_documents
+    ES_NUMBER_OF_SHARDS: "3"
+    ES_NUMBER_OF_REPLICAS: "1"
+    ES_REFRESH_INTERVAL: "5s"
+    EMBEDDING_PROVIDER: hash
+    EMBEDDING_DIMENSIONS: "384"
+    OTEL_ENABLED: "0"
+    OTEL_SERVICE_NAME: malaika-search
     DJANGO_SECRET_KEY: dev-secret-key
     DJANGO_DEBUG: "1"
     CRAWLER_SAME_DOMAIN_ONLY: "0"
@@ -132,3 +139,44 @@ components:
       type: ClusterIP
 
 resources: {}
+
+keda:
+  enabled: true
+  pollingInterval: 15
+  cooldownPeriod: 120
+  workers:
+    fetch:
+      enabled: true
+      topic: raw_fetch
+      groupSuffix: fetch
+      lagThreshold: "500"
+      minReplicaCount: 1
+      maxReplicaCount: 32
+    parse:
+      enabled: true
+      topic: raw_fetched_pages
+      groupSuffix: parse
+      lagThreshold: "500"
+      minReplicaCount: 1
+      maxReplicaCount: 24
+    enrich:
+      enabled: true
+      topic: parsed_pages
+      groupSuffix: enrich
+      lagThreshold: "500"
+      minReplicaCount: 1
+      maxReplicaCount: 16
+    index:
+      enabled: true
+      topic: enriched_documents
+      groupSuffix: index
+      lagThreshold: "1000"
+      minReplicaCount: 1
+      maxReplicaCount: 16
+    recrawl:
+      enabled: true
+      topic: recrawl_requests
+      groupSuffix: recrawl
+      lagThreshold: "200"
+      minReplicaCount: 1
+      maxReplicaCount: 8
