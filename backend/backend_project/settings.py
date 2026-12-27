@@ -201,6 +201,14 @@ ENRICHMENT_CHUNK_TARGET_TOKENS = int(
 ENRICHMENT_CHUNK_MAX_TOKENS = int(
     os.environ.get("ENRICHMENT_CHUNK_MAX_TOKENS", "550")
 )
+
+# Hybrid retrieval & embedding defaults
+EMBEDDING_PROVIDER = os.environ.get("EMBEDDING_PROVIDER", "hash")
+EMBEDDING_DIMENSIONS = int(os.environ.get("EMBEDDING_DIMENSIONS", "384"))
+EMBEDDING_API_URL = os.environ.get("EMBEDDING_API_URL", "")
+EMBEDDING_API_KEY = os.environ.get("EMBEDDING_API_KEY", "")
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small")
+HYBRID_RRF_K = int(os.environ.get("HYBRID_RRF_K", "60"))
 _crawler_allowed = _split_env_list(
     os.environ.get("CRAWLER_ALLOWED_SCHEMES", "http,https")
 ) or ["http", "https"]

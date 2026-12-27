@@ -1,4 +1,6 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
+import hashlib
+from urllib.parse import urlsplit
 
 from django.utils import timezone
 from django.conf import settings
@@ -8,15 +10,25 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiExample, OpenApiTypes
 
-from search_service.application.services import build_search_response
+from search_service.application.services import (
+    build_context_response,
+    build_search_response,
+)
+from search_service.ingestion.content_extractor import extract_content
 from search_service.ingestion.frontier import DjangoCrawlFrontier, FrontierConfig
+from search_service.ingestion.publishers import KafkaJSONPublisher
 from search_service.infrastructure.models import CrawlUrlModel, RecrawlJobModel
 from search_service.infrastructure.repositories import create_recrawl_job
 from search_service.infrastructure.search_client import (
+    SearchFilters,
     search_documents,
     get_search_suggestions,
 )
 from search_service.interfaces.api.serializers import (
+    ContextQuerySerializer,
+    ContextResponseSerializer,
+    PushDocumentSerializer,
+    PushIndexRequestSerializer,
     SearchQuerySerializer,
     SuggestionQuerySerializer,
     RecrawlRequestSerializer,
@@ -29,6 +41,24 @@ from search_service.interfaces.api.serializers import (
     SearchResponseSerializer,
 )
 from search_service.interfaces.tasks.crawler import RecrawlService
+
+
+def publish_parsed_pages(payloads: list[dict]) -> int:
+    """Publish pushed/webhook documents straight to the parsed_pages Kafka topic."""
+    if not payloads:
+        return 0
+    publisher = KafkaJSONPublisher(
+        bootstrap_servers=settings.KAFKA_BOOTSTRAP_SERVERS,
+        topic=settings.PARSED_PAGE_TOPIC,
+        dlq_topic=settings.PARSED_PAGE_DLQ_TOPIC,
+        client_id=settings.KAFKA_CLIENT_ID,
+    )
+    try:
+        for payload in payloads:
+            publisher.publish(payload)
+    finally:
+        publisher.close()
+    return len(payloads)
 
 
 @extend_schema(
@@ -85,8 +115,21 @@ class SearchView(APIView):
         q = serializer.validated_data["q"]
         page = serializer.validated_data["page"]
         page_size = serializer.validated_data["page_size"]
+        mode = serializer.validated_data["mode"]
+        rerank = serializer.validated_data["rerank"]
+        filters = SearchFilters(**serializer.get_normalized_filters())
 
-        es_response, timing = search_documents(q, page, page_size)
+        if filters.is_empty() and mode == "bm25" and not rerank:
+            es_response, timing = search_documents(q, page, page_size)
+        else:
+            es_response, timing = search_documents(
+                q,
+                page,
+                page_size,
+                filters=filters,
+                mode=mode,
+                rerank=rerank,
+            )
         dto = build_search_response(
             q, page, page_size, es_response, {"total": timing["total"]}
         )
@@ -102,6 +145,150 @@ class SearchView(APIView):
         )
         response.is_valid(raise_exception=False)
         return Response(response.data)
+
+
+@extend_schema(
+    summary="Retrieve token-budgeted cited Markdown context passages for AI agents.",
+    description=(
+        "Runs hybrid (BM25 + vector kNN via RRF) or lexical retrieval with optional "
+        "domain/language/freshness filters and packs the highest-ranked Markdown "
+        "passages into the requested max_tokens budget with provenance metadata."
+    ),
+    request=ContextQuerySerializer,
+    responses={200: ContextResponseSerializer, 400: OpenApiTypes.OBJECT},
+    tags=["Search"],
+)
+class ContextView(APIView):
+    def get(self, request):
+        serializer = ContextQuerySerializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        q = serializer.validated_data["q"]
+        max_tokens = serializer.validated_data["max_tokens"]
+        limit = serializer.validated_data["limit"]
+        mode = serializer.validated_data["mode"]
+        rerank = serializer.validated_data["rerank"]
+        filters = SearchFilters(**serializer.get_normalized_filters())
+
+        es_response, timing = search_documents(
+            q,
+            page=1,
+            page_size=limit,
+            filters=filters,
+            mode=mode,
+            rerank=rerank,
+        )
+        dto = build_context_response(
+            q, es_response, max_tokens=max_tokens, timing_ms={"total": timing["total"]}
+        )
+        response = ContextResponseSerializer(
+            data={
+                "query": dto.query,
+                "max_tokens": dto.max_tokens,
+                "total_tokens": dto.total_tokens,
+                "passages": [p.__dict__ for p in dto.passages],
+                "timing_ms": dto.timing_ms,
+            }
+        )
+        response.is_valid(raise_exception=False)
+        return Response(response.data)
+
+
+@extend_schema(
+    summary="Push or webhook-ingest documents directly into the indexing pipeline.",
+    description=(
+        "Accepts either a single document object or a batch (`documents: [...]`) "
+        "containing Markdown, plain content, or raw HTML, and emits ParsedPage "
+        "events directly to Kafka without waiting for crawler discovery."
+    ),
+    request=PushIndexRequestSerializer,
+    responses={202: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+    tags=["Ingestion"],
+)
+class PushIndexView(APIView):
+    def post(self, request):
+        raw_data = request.data
+        if isinstance(raw_data, dict) and "documents" in raw_data:
+            batch_serializer = PushIndexRequestSerializer(data=raw_data)
+            batch_serializer.is_valid(raise_exception=True)
+            docs = batch_serializer.validated_data["documents"]
+        else:
+            single_serializer = PushDocumentSerializer(data=raw_data)
+            single_serializer.is_valid(raise_exception=True)
+            docs = [single_serializer.validated_data]
+
+        now_iso = datetime.utcnow().isoformat()
+        payloads = []
+        accepted = []
+
+        for item in docs:
+            url = item["url"]
+            raw_html = (item.get("html") or "").strip()
+            markdown = (item.get("markdown") or "").strip()
+            text = (item.get("content") or "").strip()
+            title = (item.get("title") or "").strip()
+            language = (item.get("language") or "en").strip().lower()
+            author = item.get("author")
+            published_at = item.get("published_at")
+            modified_at = item.get("modified_at")
+            canonical_url = url
+            domain = urlsplit(url).netloc.lower().removeprefix("www.")
+
+            if raw_html and not markdown:
+                extracted = extract_content(raw_html, url)
+                markdown = extracted.markdown
+                text = text or extracted.text
+                title = title or extracted.title
+                language = language or extracted.language
+                canonical_url = extracted.canonical_url
+                domain = extracted.domain
+                author = author or extracted.author
+                published_at = published_at or extracted.published_at
+                modified_at = modified_at or extracted.modified_at
+            else:
+                if not markdown:
+                    markdown = text
+                if not text:
+                    text = markdown
+                if not title:
+                    title = url
+
+            content_hash = hashlib.sha256(
+                (markdown or text).encode("utf-8")
+            ).hexdigest()
+            source_type = item.get("source_type") or "push"
+
+            payloads.append(
+                {
+                    "url": url,
+                    "title": title[:500],
+                    "text": text,
+                    "markdown": markdown,
+                    "language": language,
+                    "links": item.get("links") or [],
+                    "content_hash": content_hash,
+                    "fetched_at": now_iso,
+                    "depth": 0,
+                    "canonical_url": canonical_url,
+                    "domain": domain,
+                    "author": author,
+                    "published_at": published_at,
+                    "modified_at": modified_at,
+                    "source_type": source_type,
+                }
+            )
+            accepted.append(
+                {
+                    "url": url,
+                    "content_hash": content_hash,
+                    "source_type": source_type,
+                }
+            )
+
+        publish_parsed_pages(payloads)
+        return Response(
+            {"accepted": len(accepted), "documents": accepted},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
 
 @extend_schema(
