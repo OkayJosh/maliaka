@@ -49,6 +49,7 @@ class ParsedPage:
     author: Optional[str] = None
     published_at: Optional[str] = None
     modified_at: Optional[str] = None
+    source_type: str = "crawler"
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class EnrichedDocument:
     author: Optional[str] = None
     published_at: Optional[str] = None
     modified_at: Optional[str] = None
+    source_type: str = "crawler"
     chunks: List[Dict[str, Any]] = field(default_factory=list)
     simhash: str = ""
     quality_score: float = 1.0

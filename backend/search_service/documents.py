@@ -1,13 +1,18 @@
 from django.conf import settings
 from django_elasticsearch_dsl import Document, fields
 from django_elasticsearch_dsl.registries import registry
+from elasticsearch_dsl import DenseVector
 
 from search_service.infrastructure.models import DocumentModel
 
 
+class DenseVectorField(fields.DEDField, DenseVector):
+    """ES 8 dense_vector field wrapper for django-elasticsearch-dsl Documents."""
+
+
 @registry.register_document
 class IndexedDocument(Document):
-    """Elasticsearch document for indexed web pages and citation-ready chunks."""
+    """Elasticsearch document for indexed web pages, vectors, and citation chunks."""
 
     url = fields.KeywordField()
     canonical_url = fields.KeywordField()
@@ -23,7 +28,13 @@ class IndexedDocument(Document):
     simhash = fields.KeywordField()
     quality_score = fields.FloatField()
     authority_score = fields.FloatField()
+    source_type = fields.KeywordField()
     backlinks = fields.KeywordField(multi=True)
+    embeddings = DenseVectorField(
+        dims=getattr(settings, "EMBEDDING_DIMENSIONS", 384),
+        index=True,
+        similarity="cosine",
+    )
     chunks = fields.NestedField(
         properties={
             "chunk_index": fields.IntegerField(),

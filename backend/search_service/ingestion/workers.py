@@ -18,6 +18,10 @@ from search_service.ingestion.authority import (
 from search_service.ingestion.blob_store import BlobStore, build_blob_store
 from search_service.ingestion.chunker import chunk_markdown
 from search_service.ingestion.content_extractor import extract_content
+from search_service.ingestion.embeddings import (
+    EmbeddingProvider,
+    build_embedding_provider,
+)
 from search_service.ingestion.entities import CrawlProcessedUrl, DiscoveredLink
 from search_service.ingestion.events import (
     EnrichedDocument,
@@ -480,6 +484,8 @@ class EnrichmentWorker:
         drop_near_duplicates: Optional[bool] = None,
         chunk_target_tokens: Optional[int] = None,
         chunk_max_tokens: Optional[int] = None,
+        embedding_provider: Optional[EmbeddingProvider] = None,
+        enable_embeddings: bool = True,
     ):
         self.min_quality_score = (
             float(min_quality_score)
@@ -512,6 +518,11 @@ class EnrichmentWorker:
             else int(getattr(settings, "ENRICHMENT_CHUNK_MAX_TOKENS", 550))
         )
         self._seen_simhashes: Dict[str, str] = {}
+        self.embedding_provider: Optional[EmbeddingProvider] = (
+            embedding_provider
+            if embedding_provider is not None
+            else (build_embedding_provider() if enable_embeddings else None)
+        )
         self.producer = KafkaJSONPublisher(
             bootstrap_servers=settings.KAFKA_BOOTSTRAP_SERVERS,
             topic=settings.ENRICHED_DOC_TOPIC,
@@ -580,6 +591,11 @@ class EnrichmentWorker:
         domain = page.domain or urlsplit(canonical_url).netloc.lower().removeprefix("www.")
         link_signals = compute_link_signals(canonical_url)
 
+        embeddings: Optional[List[float]] = None
+        if self.embedding_provider is not None:
+            embed_input = f"{page.title}\n\n{page.text or markdown}"
+            embeddings = self.embedding_provider.embed(embed_input)
+
         doc = EnrichedDocument(
             url=page.url,
             canonical_url=canonical_url,
@@ -591,10 +607,11 @@ class EnrichmentWorker:
             author=page.author,
             published_at=page.published_at,
             modified_at=page.modified_at,
+            source_type=page.source_type or "crawler",
             dedupe_key=dedupe_key,
             backlinks=link_signals.backlinks,
             authority_score=link_signals.authority_score,
-            embeddings=None,
+            embeddings=embeddings,
             chunks=chunks,
             simhash=simhash,
             quality_score=assessment.score,
@@ -614,6 +631,7 @@ class EnrichmentWorker:
             "author": doc.author,
             "published_at": doc.published_at,
             "modified_at": doc.modified_at,
+            "source_type": doc.source_type,
             "dedupe_key": doc.dedupe_key,
             "backlinks": doc.backlinks,
             "authority_score": doc.authority_score,
@@ -703,31 +721,35 @@ class BulkIndexWorker:
         )
 
     def _action(self, doc: EnrichedDocument) -> dict:
+        source: Dict[str, Any] = {
+            "url": doc.url,
+            "canonical_url": doc.canonical_url or doc.url,
+            "domain": doc.domain,
+            "title": doc.title,
+            "content": doc.content,
+            "markdown": doc.markdown or doc.content,
+            "language": doc.language,
+            "author": doc.author,
+            "published_at": doc.published_at,
+            "modified_at": doc.modified_at,
+            "source_type": doc.source_type or "crawler",
+            "content_hash": doc.content_hash,
+            "simhash": doc.simhash,
+            "quality_score": doc.quality_score,
+            "authority_score": doc.authority_score,
+            "backlinks": doc.backlinks,
+            "chunks": doc.chunks,
+            "discovered_at": doc.discovered_at,
+            "indexed_at": doc.fetched_at,
+            "depth": doc.depth,
+        }
+        if doc.embeddings:
+            source["embeddings"] = doc.embeddings
         return {
             "_op_type": "index",
             "_index": settings.ES_INDEX,
             "_id": doc.dedupe_key,
-            "_source": {
-                "url": doc.url,
-                "canonical_url": doc.canonical_url or doc.url,
-                "domain": doc.domain,
-                "title": doc.title,
-                "content": doc.content,
-                "markdown": doc.markdown or doc.content,
-                "language": doc.language,
-                "author": doc.author,
-                "published_at": doc.published_at,
-                "modified_at": doc.modified_at,
-                "content_hash": doc.content_hash,
-                "simhash": doc.simhash,
-                "quality_score": doc.quality_score,
-                "authority_score": doc.authority_score,
-                "backlinks": doc.backlinks,
-                "chunks": doc.chunks,
-                "discovered_at": doc.discovered_at,
-                "indexed_at": doc.fetched_at,
-                "depth": doc.depth,
-            },
+            "_source": source,
         }
 
     def _should_flush(self, actions: List[dict], pending_bytes: int) -> bool:

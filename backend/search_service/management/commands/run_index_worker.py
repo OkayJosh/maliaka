@@ -65,6 +65,7 @@ class Command(BaseCommand):
                         author=payload.get("author"),
                         published_at=payload.get("published_at"),
                         modified_at=payload.get("modified_at"),
+                        source_type=payload.get("source_type", "crawler"),
                         dedupe_key=payload["dedupe_key"],
                         backlinks=payload.get("backlinks", []),
                         authority_score=payload.get("authority_score", 0.0),

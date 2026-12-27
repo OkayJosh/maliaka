@@ -66,6 +66,7 @@ class Command(BaseCommand):
                         author=payload.get("author"),
                         published_at=payload.get("published_at"),
                         modified_at=payload.get("modified_at"),
+                        source_type=payload.get("source_type", "crawler"),
                     )
                 )
                 if len(batch) >= batch_size:

@@ -164,16 +164,18 @@ Topics are configurable in Django settings.
 
 ## 6. API Endpoints (`/api/v1/`)
 
-| Method | Path                          | Description                                    |
-| ------ | ----------------------------- | ---------------------------------------------- |
-| GET    | `/search/`                    | Search documents in ES                         |
-| GET    | `/suggestions/`               | Query autocomplete suggestions                 |
-| POST   | `/recrawl-requests/`          | Create recrawl job & enqueue (`id` / `job_id`) |
-| GET    | `/recrawl-jobs/`              | List recent recrawl jobs                       |
-| GET    | `/jobs/<uuid:job_id>/`        | Recrawl job lifecycle status                   |
-| POST   | `/crawl-requests/`            | Seed a new crawl URL into the frontier         |
-| GET    | `/crawl-jobs/`                | List recent crawl frontier jobs                |
-| GET    | `/crawl-jobs/<uuid:job_id>/`  | Crawl frontier job detail                      |
+| Method | Path                          | Description                                                                        |
+| ------ | ----------------------------- | ---------------------------------------------------------------------------------- |
+| GET    | `/search/`                    | Hybrid (`bm25`/`hybrid`/`vector`) search with domain/language/freshness filters    |
+| GET    | `/context/`                   | Token-budgeted cited Markdown passages for LLMs/agents (`max_tokens`)              |
+| POST   | `/index/`                     | Push/webhook ingest (single or batch Markdown/HTML straight into `parsed_pages`)   |
+| GET    | `/suggestions/`               | Query autocomplete suggestions                                                     |
+| POST   | `/recrawl-requests/`          | Create recrawl job & enqueue (`id` / `job_id`)                                     |
+| GET    | `/recrawl-jobs/`              | List recent recrawl jobs                                                           |
+| GET    | `/jobs/<uuid:job_id>/`        | Recrawl job lifecycle status                                                       |
+| POST   | `/crawl-requests/`            | Seed a new crawl URL into the frontier                                             |
+| GET    | `/crawl-jobs/`                | List recent crawl frontier jobs                                                    |
+| GET    | `/crawl-jobs/<uuid:job_id>/`  | Crawl frontier job detail                                                          |
 
 **Note:**
 DRF views in `backend/search_service/interfaces/api/urls.py` and serializers are the source of truth; update this table after modifying endpoints.
