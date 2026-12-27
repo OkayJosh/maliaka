@@ -1,6 +1,11 @@
 from rest_framework import serializers
 
-from search_service.infrastructure.models import CrawlUrlModel, RecrawlJobModel
+from search_service.infrastructure.models import (
+    CollectionApiKeyModel,
+    CollectionModel,
+    CrawlUrlModel,
+    RecrawlJobModel,
+)
 
 
 def _parse_domain_list(value: str | None) -> list[str]:
@@ -25,6 +30,7 @@ class SearchFilterMixin(serializers.Serializer):
         choices=["crawler", "push", "rss", "sitemap", "webhook"],
         required=False,
     )
+    collection = serializers.SlugField(required=False, allow_blank=True, default="")
 
     def get_normalized_filters(self) -> dict:
         data = self.validated_data
@@ -221,3 +227,53 @@ class RecrawlJobListResponseSerializer(serializers.Serializer):
 
 class CrawlJobListResponseSerializer(serializers.Serializer):
     results = CrawlJobSerializer(many=True)
+
+
+class CollectionSerializer(serializers.ModelSerializer):
+    index_alias = serializers.CharField(required=False, allow_blank=True)
+
+    class Meta:
+        model = CollectionModel
+        fields = [
+            "id",
+            "slug",
+            "name",
+            "description",
+            "index_alias",
+            "allowed_domains",
+            "recrawl_sla_seconds",
+            "retention_days",
+            "max_pages_per_domain",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class CollectionApiKeyCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120)
+    scopes = serializers.ListField(
+        child=serializers.ChoiceField(
+            choices=["search", "context", "crawl", "recrawl", "index"]
+        ),
+        required=False,
+        default=lambda: ["search", "context", "crawl", "recrawl", "index"],
+    )
+
+
+class CollectionApiKeySerializer(serializers.ModelSerializer):
+    collection = serializers.SlugRelatedField(read_only=True, slug_field="slug")
+
+    class Meta:
+        model = CollectionApiKeyModel
+        fields = [
+            "id",
+            "collection",
+            "name",
+            "key_prefix",
+            "scopes",
+            "is_active",
+            "created_at",
+            "last_used_at",
+        ]

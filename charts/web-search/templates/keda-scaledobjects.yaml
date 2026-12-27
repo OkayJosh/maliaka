@@ -1,0 +1,30 @@
+{{- if .Values.keda.enabled }}
+{{- $root := . -}}
+{{- range $workerName, $cfg := .Values.keda.workers }}
+{{- if $cfg.enabled }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "web-search.fullname" $root }}-{{ $workerName }}-scaler
+  labels:
+    {{- include "web-search.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $workerName }}
+spec:
+  scaleTargetRef:
+    name: {{ include "web-search.fullname" $root }}-{{ $workerName }}
+  pollingInterval: {{ $root.Values.keda.pollingInterval | default 15 }}
+  cooldownPeriod: {{ $root.Values.keda.cooldownPeriod | default 120 }}
+  minReplicaCount: {{ $cfg.minReplicaCount | default 1 }}
+  maxReplicaCount: {{ $cfg.maxReplicaCount | default 16 }}
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ $root.Values.config.env.KAFKA_BOOTSTRAP_SERVERS | quote }}
+        consumerGroup: {{ printf "%s-%s" $root.Values.config.env.KAFKA_CONSUMER_GROUP $cfg.groupSuffix | quote }}
+        topic: {{ $cfg.topic | quote }}
+        lagThreshold: {{ $cfg.lagThreshold | quote }}
+        offsetResetPolicy: latest
+---
+{{- end }}
+{{- end }}
+{{- end }}

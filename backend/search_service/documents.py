@@ -51,8 +51,9 @@ class IndexedDocument(Document):
     class Index:
         name = settings.ES_INDEX
         settings = {
-            "number_of_shards": 1,
-            "number_of_replicas": 0,
+            "number_of_shards": getattr(settings, "ES_NUMBER_OF_SHARDS", 3),
+            "number_of_replicas": getattr(settings, "ES_NUMBER_OF_REPLICAS", 1),
+            "refresh_interval": getattr(settings, "ES_REFRESH_INTERVAL", "5s"),
         }
 
     class Django:

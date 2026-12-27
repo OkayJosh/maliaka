@@ -166,7 +166,7 @@ Topics are configurable in Django settings.
 
 | Method | Path                          | Description                                                                        |
 | ------ | ----------------------------- | ---------------------------------------------------------------------------------- |
-| GET    | `/search/`                    | Hybrid (`bm25`/`hybrid`/`vector`) search with domain/language/freshness filters    |
+| GET    | `/search/`                    | Hybrid (`bm25`/`hybrid`/`vector`) search with domain/language/freshness/collection |
 | GET    | `/context/`                   | Token-budgeted cited Markdown passages for LLMs/agents (`max_tokens`)              |
 | POST   | `/index/`                     | Push/webhook ingest (single or batch Markdown/HTML straight into `parsed_pages`)   |
 | GET    | `/suggestions/`               | Query autocomplete suggestions                                                     |
@@ -176,6 +176,13 @@ Topics are configurable in Django settings.
 | POST   | `/crawl-requests/`            | Seed a new crawl URL into the frontier                                             |
 | GET    | `/crawl-jobs/`                | List recent crawl frontier jobs                                                    |
 | GET    | `/crawl-jobs/<uuid:job_id>/`  | Crawl frontier job detail                                                          |
+| GET/POST | `/collections/`             | List or create isolated vertical collections (optional initial scoped API key)     |
+| GET/PATCH | `/collections/<slug>/`     | Inspect or update a collection's domain scope, SLA, or retention policy            |
+| POST   | `/collections/<slug>/keys/`   | Mint a SHA-256 hashed bearer API key scoped to a single collection                 |
+| GET    | `/ops/summary/`               | Control-plane SLA adherence, p50/p95 staleness & recrawl latency, domain budgets   |
+| GET    | `/ops/diff/`                  | Unified Markdown diff between two content-addressed raw HTML blobs                 |
+
+*Operational endpoints (outside `/api/v1/`):* `GET /healthz` and `GET /metrics` (Prometheus exposition).
 
 **Note:**
 DRF views in `backend/search_service/interfaces/api/urls.py` and serializers are the source of truth; update this table after modifying endpoints.

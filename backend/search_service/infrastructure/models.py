@@ -33,6 +33,9 @@ class RecrawlJobModel(models.Model):
     due_at = models.DateTimeField(null=True, blank=True)
     deadline = models.DateTimeField(null=True, blank=True)
     priority = models.IntegerField(default=0)
+    collection_slug = models.CharField(
+        max_length=120, blank=True, default="", db_index=True
+    )
 
     def __str__(self):
         return f"{self.url} ({self.status})"
@@ -58,6 +61,9 @@ class CrawlUrlModel(models.Model):
     last_modified = models.CharField(max_length=255, blank=True, default="")
     content_hash = models.CharField(max_length=64, blank=True, default="")
     domain_hash = models.BigIntegerField(null=True, blank=True)
+    collection_slug = models.CharField(
+        max_length=120, blank=True, default="", db_index=True
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -66,6 +72,53 @@ class CrawlUrlModel(models.Model):
 
     def __str__(self):
         return f"{self.url} ({self.status})"
+
+
+class CollectionModel(models.Model):
+    """Isolated multi-tenant / vertical search index collection."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    slug = models.SlugField(max_length=120, unique=True)
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default="")
+    index_alias = models.CharField(max_length=200, unique=True)
+    allowed_domains = models.JSONField(default=list, blank=True)
+    recrawl_sla_seconds = models.PositiveIntegerField(default=3600)
+    retention_days = models.PositiveIntegerField(default=90)
+    max_pages_per_domain = models.PositiveIntegerField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["slug"]
+
+    def __str__(self):
+        return f"{self.slug} ({self.index_alias})"
+
+
+class CollectionApiKeyModel(models.Model):
+    """Scoped bearer API key bound to a single CollectionModel (stored as SHA-256 hash)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    collection = models.ForeignKey(
+        CollectionModel,
+        on_delete=models.CASCADE,
+        related_name="api_keys",
+    )
+    name = models.CharField(max_length=120)
+    key_prefix = models.CharField(max_length=16, db_index=True)
+    key_hash = models.CharField(max_length=64, unique=True)
+    scopes = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.collection.slug}:{self.key_prefix}…"
 
 
 class PageLinkModel(models.Model):
