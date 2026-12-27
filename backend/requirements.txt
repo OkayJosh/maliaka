@@ -13,3 +13,4 @@ beautifulsoup4>=4.12
 python-dotenv>=1.0
 gunicorn>=21.0
 drf-spectacular>=0.29.0
+packaging>=24.0

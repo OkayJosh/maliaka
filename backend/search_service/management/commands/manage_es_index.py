@@ -21,7 +21,7 @@ class Command(BaseCommand):
             default="rollover",
         )
         parser.add_argument("--alias", default=settings.ES_INDEX)
-        parser.add_argument("--version", type=int, default=1)
+        parser.add_argument("--index-version", type=int, default=1)
         parser.add_argument("--shards", type=int, default=None)
         parser.add_argument("--replicas", type=int, default=None)
 
@@ -44,7 +44,7 @@ class Command(BaseCommand):
             return
 
         apply_index_template(client, alias, shards=shards, replicas=replicas)
-        target_index = versioned_index_name(alias, options["version"])
+        target_index = versioned_index_name(alias, options["index_version"])
         result = rollover_index_alias(
             client,
             alias,
